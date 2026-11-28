@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `arcanum-dashboard` is the Tarot reading review/visualization UI for the PathsOfReverence ecosystem. It is a single-process app: an Express server ([server.ts](server.ts)) on port 3000 that mounts Vite middleware in dev (so the React SPA is served from the same origin as the API). There is no separate frontend dev server.
 
-Originally scaffolded from Google AI Studio ("My Google AI Studio App" in [index.html](index.html), `GEMINI_API_KEY` is still wired through [vite.config.ts](vite.config.ts)), but the AI runtime now runs interpretations on **Claude Fable 5** (`claude-fable-5`, direct Anthropic API, with a server-side refusal fallback to Opus 4.8), enriched with **pre-fetched personalized astrological context** (Kairos natal + daily transit) and an optional **Mani (`attune`) cognitive-stack** perspective. Both the single-shot completion and the opt-in reporeason reasoning loop run on Fable 5 (Anthropic tool-use). It no longer uses Gemini or the local LiteLLM model.
+Originally scaffolded from Google AI Studio ("My Google AI Studio App" in [index.html](index.html), `GEMINI_API_KEY` is still wired through [vite.config.ts](vite.config.ts)), but the AI runtime now runs interpretations on **Claude Fable 5** (`claude-fable-5`, through the Anthropic SDK, with a server-side refusal fallback to Opus 4.8; the client points at api.anthropic.com or, with `CLAUDE_VIA_LITELLM=1`, at LiteLLM's Anthropic-compatible endpoint, whose routes of the same names resolve to OpenRouter), enriched with **pre-fetched personalized astrological context** (Kairos natal + daily transit) and an optional **Mani (`attune`) cognitive-stack** perspective. Both the single-shot completion and the opt-in reporeason reasoning loop run on Fable 5 (Anthropic tool-use). It no longer uses Gemini or the local LiteLLM model.
 
 ## Common commands
 
@@ -24,7 +24,8 @@ Node >= 22 is required (declared in [package.json](package.json)).
 
 ## Required env vars (.env)
 
-- `ANTHROPIC_API_KEY` — key for the Anthropic API (Claude Fable 5 interpretations). Without it, the `/api/ai/*` routes throw at request time, not at boot.
+- `ANTHROPIC_API_KEY` — key for the Anthropic API (Claude Fable 5 interpretations). Without it, the `/api/ai/*` routes throw at request time, not at boot. Unused while `CLAUDE_VIA_LITELLM=1`.
+- `CLAUDE_VIA_LITELLM` — optional; `"1"` sends every Claude call (single-shot and the reasoning loop) to LiteLLM's `/v1/messages` at `LITELLM_BASE` with `LITELLM_API_KEY` instead of api.anthropic.com. Model names are unchanged: LiteLLM carries routes `claude-fable-5` and `claude-opus-4-8` backed by OpenRouter (2026-11-28, so Arcanum's Claude spend lands on OpenRouter credits). Requires both LiteLLM vars or the `/api/ai/*` routes throw at request time.
 - `KAIROS_BASE` — base URL of the Kairos charts API for astro context (default `http://10.20.0.215:8060`, on the LAN).
 - `KAIROS_API_TOKEN` — bearer token for Kairos; the first comma-separated value is sent. Unset sends no header, and Kairos then refuses the call.
 - `BIRTH_NAME`, `BIRTH_DATE`, `BIRTH_TIME`, `BIRTH_LATITUDE`, `BIRTH_LONGITUDE`, `BIRTH_CITY`, `BIRTH_TZ_OFFSET` — the querent's birth data used to compute the cached natal chart.
