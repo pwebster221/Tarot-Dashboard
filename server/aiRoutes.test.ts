@@ -123,3 +123,13 @@ test("over HTTP: the client helper starts a job, polls, and collects the result 
     await new Promise((r) => server.close(r));
   }
 });
+
+// --- review findings, PR #9 ---
+test("a fault while starting a job is a logged 500, not a 429", async () => {
+  const logged: any[] = [];
+  const res = fakeRes();
+  const noUser: any = { body: { async: true }, params: {} };   // requireAuth missing
+  await aiPostHandler(new JobStore(), "Deep", async () => ({}), (...a) => logged.push(a))(noUser, res);
+  assert.equal(res.statusCode, 500);
+  assert.equal(logged.length, 1);
+});

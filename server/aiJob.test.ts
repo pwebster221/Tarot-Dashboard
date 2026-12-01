@@ -68,14 +68,16 @@ test("a few failed polls are ridden out; the job is still collected", async () =
   assert.deepEqual(await runAiJob("/p", {}, "fail", { fetchFn, sleep: noSleep }), { result: "OK" });
 });
 
-test("polls that keep failing give up with a reason", async () => {
-  const { fetchFn } = fakeFetch([reply(202, { jobId: "j1" }), ...Array.from({ length: 10 }, () => new Error("network down"))]);
-  await assert.rejects(runAiJob("/p", {}, "fail", { fetchFn, sleep: noSleep }), /lost contact/i);
+test("polls that keep failing for the whole window give up with a reason", async () => {
+  let t = 0;
+  const fetchFn = async (url: string) => { if (url.includes("/jobs/")) throw new Error("network down"); return reply(202, { jobId: "j1" }); };
+  await assert.rejects(runAiJob("/p", {}, "fail", { fetchFn, sleep: async (ms) => { t += ms; }, now: () => t }), /lost contact/i);
 });
 
-test("an expired session during polling is reported as such", async () => {
-  const { fetchFn } = fakeFetch([reply(202, { jobId: "j1" }), reply(401, { error: "unauthenticated" })]);
-  await assert.rejects(runAiJob("/p", {}, "fail", { fetchFn, sleep: noSleep }), /sign in/i);
+test("a session that stays expired during polling is reported as such", async () => {
+  let t = 0;
+  const fetchFn = async (url: string) => url.includes("/jobs/") ? reply(401, { error: "unauthenticated" }) : reply(202, { jobId: "j1" });
+  await assert.rejects(runAiJob("/p", {}, "fail", { fetchFn, sleep: async (ms) => { t += ms; }, now: () => t }), /sign in/i);
 });
 
 test("a job that never finishes stops being polled at the deadline", async () => {
@@ -85,4 +87,77 @@ test("a job that never finishes stops being polled at the deadline", async () =>
     runAiJob("/p", {}, "fail", { fetchFn, sleep: async (ms) => { now += ms; }, now: () => now, deadlineMs: 10_000 }),
     /taking too long/i,
   );
+});
+
+// --- review findings, PR #9 ---
+import { _forgetPending, POLL_FAILURE_WINDOW_MS } from "../src/lib/aiJob.ts";
+import { beforeEach } from "node:test";
+beforeEach(() => _forgetPending());
+
+/** A clock that advances only when the helper sleeps. */
+function clock() {
+  let t = 0;
+  return { now: () => t, sleep: async (ms: number) => { t += ms; } };
+}
+
+test("failed polls are ridden out by elapsed time: a 60 s outage does not lose the job", async () => {
+  const c = clock();
+  const outage = Math.ceil(60_000 / POLL_MS);
+  const { fetchFn } = fakeFetch([
+    reply(202, { jobId: "j1" }),
+    ...Array.from({ length: outage }, () => new Error("tunnel restarting")),
+    reply(200, { status: "done", result: { result: "OK" } }),
+  ]);
+  assert.ok(POLL_FAILURE_WINDOW_MS > 60_000);
+  assert.deepEqual(await runAiJob("/p", {}, "fail", { fetchFn, ...c }), { result: "OK" });
+});
+
+test("after contact is lost, running the same request again resumes the job instead of starting another", async () => {
+  const c = clock();
+  const dead = Math.ceil(POLL_FAILURE_WINDOW_MS / POLL_MS) + 2;
+  const a = fakeFetch([reply(202, { jobId: "j1" }), ...Array.from({ length: dead }, () => new Error("down"))]);
+  await assert.rejects(runAiJob("/p", { card: 1 }, "fail", { fetchFn: a.fetchFn, ...c }), /lost contact/i);
+  const b = fakeFetch([reply(200, { status: "done", result: { result: "FIRST RUN" } })]);
+  assert.deepEqual(await runAiJob("/p", { card: 1 }, "fail", { fetchFn: b.fetchFn, ...c }), { result: "FIRST RUN" });
+  assert.equal(b.calls.length, 1);
+  assert.equal(b.calls[0].url, "/api/ai/jobs/j1");            // no second POST, no second model run
+});
+
+test("resuming a job the server has forgotten starts a fresh one", async () => {
+  const c = clock();
+  const dead = Math.ceil(POLL_FAILURE_WINDOW_MS / POLL_MS) + 2;
+  const a = fakeFetch([reply(202, { jobId: "j1" }), ...Array.from({ length: dead }, () => new Error("down"))]);
+  await assert.rejects(runAiJob("/p", { card: 1 }, "fail", { fetchFn: a.fetchFn, ...c }));
+  const b = fakeFetch([reply(404, { error: "unknown job" }), reply(202, { jobId: "j2" }), reply(200, { status: "done", result: { result: "SECOND" } })]);
+  assert.deepEqual(await runAiJob("/p", { card: 1 }, "fail", { fetchFn: b.fetchFn, ...c }), { result: "SECOND" });
+  assert.equal(b.calls[1].init.method, "POST");
+});
+
+test("a collected job is not resumed: the same request later starts anew", async () => {
+  const a = fakeFetch([reply(202, { jobId: "j1" }), reply(200, { status: "done", result: { result: "A" } })]);
+  await runAiJob("/p", { card: 1 }, "fail", { fetchFn: a.fetchFn, sleep: noSleep });
+  const b = fakeFetch([reply(202, { jobId: "j2" }), reply(200, { status: "done", result: { result: "B" } })]);
+  assert.deepEqual(await runAiJob("/p", { card: 1 }, "fail", { fetchFn: b.fetchFn, sleep: noSleep }), { result: "B" });
+});
+
+test("a 200 that is not a job counts as a failed poll, not as still running", async () => {
+  const c = clock();
+  const fetchFn = async (url: string) => url.includes("/jobs/") ? reply(200, undefined) : reply(202, { jobId: "j1" });
+  await assert.rejects(runAiJob("/p", {}, "fail", { fetchFn, ...c }), /lost contact/i);
+  assert.ok(c.now() < 5 * 60_000, "gave up long before the 15 minute deadline");
+});
+
+test("one 401 during polling is retried; the job is still collected", async () => {
+  const { fetchFn } = fakeFetch([
+    reply(202, { jobId: "j1" }), reply(401, { error: "unauthenticated" }),
+    reply(200, { status: "done", result: { result: "OK" } }),
+  ]);
+  assert.deepEqual(await runAiJob("/p", {}, "fail", { fetchFn, sleep: noSleep }), { result: "OK" });
+});
+
+test("a start call that fails to send, or succeeds without JSON, reports the fallback text", async () => {
+  const a = fakeFetch([new TypeError("Failed to fetch")]);
+  await assert.rejects(runAiJob("/p", {}, "Failed to generate", { fetchFn: a.fetchFn, sleep: noSleep }), /Failed to generate/);
+  const b = fakeFetch([reply(200, undefined)]);
+  await assert.rejects(runAiJob("/p", {}, "Failed to generate", { fetchFn: b.fetchFn, sleep: noSleep }), /Failed to generate/);
 });

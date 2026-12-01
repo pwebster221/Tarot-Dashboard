@@ -69,7 +69,7 @@ test("a finished job is kept for the ttl, then forgotten", async () => {
 
 test("a job still running is never dropped by the ttl", () => {
   let now = 0;
-  const jobs = new JobStore({ ttlMs: 1_000, now: () => now });
+  const jobs = new JobStore({ ttlMs: 1_000, maxRunMs: Infinity, now: () => now });
   const id = jobs.start("paul", () => new Promise(() => {}));
   now += 10_000_000;
   jobs.start("paul", async () => 1);            // a start sweeps the store
@@ -86,4 +86,50 @@ test("one owner cannot hold more than maxRunning jobs at once", async () => {
   d.resolve(1);
   await tick();
   jobs.start("paul", async () => 5);             // a finished job frees a slot
+});
+
+// --- review findings, PR #9 ---
+import { TooManyJobsError } from "./jobs.ts";
+
+test("a job that never settles is ended as an error at maxRunMs and frees its slot", async () => {
+  let now = 0;
+  const jobs = new JobStore({ maxRunning: 1, maxRunMs: 1_000, now: () => now });
+  const id = jobs.start("paul", () => new Promise(() => {}));
+  now += 999;
+  assert.deepEqual(jobs.get(id, "paul"), { status: "running" });
+  now += 2;
+  const view = jobs.get(id, "paul");
+  assert.equal(view?.status, "error");
+  assert.match((view as any).error, /took too long/);
+  jobs.start("paul", async () => 1);             // the slot is free again
+});
+
+test("work that settles after it was timed out does not overwrite the timeout", async () => {
+  let now = 0;
+  const d = deferred<string>();
+  const jobs = new JobStore({ maxRunMs: 1_000, now: () => now });
+  const id = jobs.start("paul", () => d.promise);
+  now += 5_000;
+  assert.equal(jobs.get(id, "paul")?.status, "error");
+  d.resolve("late");
+  await tick();
+  assert.equal(jobs.get(id, "paul")?.status, "error");
+});
+
+test("the running cap throws TooManyJobsError, so callers can tell it from a fault", () => {
+  const jobs = new JobStore({ maxRunning: 1 });
+  jobs.start("paul", () => new Promise(() => {}));
+  assert.throws(() => jobs.start("paul", async () => 1), TooManyJobsError);
+});
+
+test("an owner's finished jobs are capped: the oldest is dropped first", async () => {
+  let now = 0;
+  const jobs = new JobStore({ maxFinished: 2, now: () => now });
+  const ids: string[] = [];
+  for (let i = 0; i < 4; i++) { ids.push(jobs.start("paul", async () => i)); await tick(); now += 10; }
+  jobs.start("other", async () => 9);
+  assert.equal(jobs.get(ids[0], "paul"), null);
+  assert.equal(jobs.get(ids[1], "paul"), null);
+  assert.equal(jobs.get(ids[2], "paul")?.status, "done");
+  assert.equal(jobs.get(ids[3], "paul")?.status, "done");
 });

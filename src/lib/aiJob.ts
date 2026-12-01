@@ -4,10 +4,10 @@
 // Plain logic with injected fetch and sleep: tested in server/aiJob.test.ts.
 
 export const POLL_MS = 2500;
-/** Stop asking after this long; the server's own budgets end a job well before it. */
+/** Stop asking after this long. The server ends a job itself at 20 minutes (JobStore maxRunMs). */
 export const DEADLINE_MS = 15 * 60_000;
-/** Consecutive failed polls ridden out before giving up (a blip, a restart of the tunnel). */
-export const MAX_POLL_FAILURES = 6;
+/** Polls may keep failing for this long (a blip, a tunnel restart) before the wait is given up. */
+export const POLL_FAILURE_WINDOW_MS = 2 * 60_000;
 
 interface HttpReply { ok: boolean; status: number; json(): Promise<any> }
 export interface AiJobDeps {
@@ -16,6 +16,16 @@ export interface AiJobDeps {
   now?: () => number;
   deadlineMs?: number;
 }
+
+// Jobs started here and not yet collected, by request. When the wait is given up the server is
+// usually still working, so asking for the same thing again picks that job up instead of paying
+// for a second model run. Held for the page's lifetime; the server forgets a job on its own.
+const pending = new Map<string, string>();
+/** Test hook. */
+export function _forgetPending(): void { pending.clear(); }
+
+const LOST_CONTACT = "Lost contact with the server while waiting for the interpretation. Run it again to pick it back up.";
+const SESSION_EXPIRED = "Your session expired while the interpretation was running. Sign in and run it again.";
 
 /**
  * POST `body` to `path` asking for a job, then poll until it is done and return its result.
@@ -26,40 +36,67 @@ export async function runAiJob<T = any>(path: string, body: object, failText: st
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = deps.now ?? Date.now;
   const deadline = now() + (deps.deadlineMs ?? DEADLINE_MS);
+  const key = `${path}\n${JSON.stringify(body)}`;
 
-  const started = await fetchFn(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...body, async: true }),
-  });
+  /** Poll one job to its end. `gone` means the server no longer knows it. */
+  const collect = async (jobId: string): Promise<{ gone: boolean; result?: T }> => {
+    let failingSince: number | null = null;
+    let last401 = false;
+    // A poll that got no usable answer. Ridden out until they have gone on for the whole window.
+    const failedPoll = (was401: boolean) => {
+      last401 = was401;
+      if (failingSince === null) failingSince = now();
+      if (now() - failingSince >= POLL_FAILURE_WINDOW_MS) throw new Error(last401 ? SESSION_EXPIRED : LOST_CONTACT);
+    };
+    while (now() < deadline) {
+      await sleep(POLL_MS);
+      let res: HttpReply;
+      try {
+        res = await fetchFn(`/api/ai/jobs/${encodeURIComponent(jobId)}`);
+      } catch {
+        failedPoll(false);
+        continue;
+      }
+      if (res.status === 404) { pending.delete(key); return { gone: true }; }
+      // A 401 can be one failed token refresh, not the end of the session: retry it like any other.
+      if (!res.ok) { failedPoll(res.status === 401); continue; }
+      const job = await res.json().catch(() => null);
+      if (job?.status === "running") { failingSince = null; continue; }
+      if (job?.status === "done") { pending.delete(key); return { gone: false, result: job.result as T }; }
+      if (job?.status === "error") { pending.delete(key); throw new Error(job.error || failText); }
+      // A 200 that is not a job (an interstitial, a login page) is no answer at all.
+      failedPoll(false);
+    }
+    throw new Error("The interpretation is taking too long. Run it again to pick it back up.");
+  };
+
+  const earlier = pending.get(key);
+  if (earlier) {
+    const got = await collect(earlier);
+    if (!got.gone) return got.result as T;
+  }
+
+  let started: HttpReply;
+  try {
+    started = await fetchFn(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, async: true }),
+    });
+  } catch {
+    throw new Error(failText);
+  }
   if (!started.ok) {
     const err = await started.json().catch(() => null);
     throw new Error(err?.error || failText);
   }
-  const first = await started.json();
+  const first = await started.json().catch(() => null);
+  if (first === null) throw new Error(failText);
   // A server that answered in place (no job) has already sent the result.
-  if (started.status !== 202 || !first?.jobId) return first as T;
+  if (started.status !== 202 || !first.jobId) return first as T;
 
-  let failures = 0;
-  while (now() < deadline) {
-    await sleep(POLL_MS);
-    let res: HttpReply;
-    try {
-      res = await fetchFn(`/api/ai/jobs/${encodeURIComponent(first.jobId)}`);
-    } catch {
-      if (++failures >= MAX_POLL_FAILURES) throw new Error("Lost contact with the server while waiting for the interpretation.");
-      continue;
-    }
-    if (res.status === 404) throw new Error("The interpretation was lost (the server restarted). Please run it again.");
-    if (res.status === 401) throw new Error("Your session expired while the interpretation was running. Sign in and run it again.");
-    if (!res.ok) {
-      if (++failures >= MAX_POLL_FAILURES) throw new Error("Lost contact with the server while waiting for the interpretation.");
-      continue;
-    }
-    failures = 0;
-    const job = await res.json().catch(() => null);
-    if (job?.status === "done") return job.result as T;
-    if (job?.status === "error") throw new Error(job.error || failText);
-  }
-  throw new Error("The interpretation is taking too long. Please run it again.");
+  pending.set(key, first.jobId);
+  const got = await collect(first.jobId);
+  if (got.gone) throw new Error("The interpretation was lost (the server restarted). Please run it again.");
+  return got.result as T;
 }

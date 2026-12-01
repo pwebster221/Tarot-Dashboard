@@ -3,8 +3,9 @@
 // starts a job and answers 202 with its id at once; the result is collected from
 // GET /api/ai/jobs/:id. The dashboard always asks for a job, because a reasoned reading outlasts
 // the 100 seconds a proxied request may stay open. Both handlers sit behind requireAuth, which
-// puts the session's subject on `req.user.sub`.
-import { JobStore } from "./jobs.ts";
+// puts the signed-in user's subject on `req.user.sub`. Jobs are owned by that subject, so a
+// user's sessions share their jobs and their running cap.
+import { JobStore, TooManyJobsError } from "./jobs.ts";
 
 type Log = (...args: unknown[]) => void;
 
@@ -19,7 +20,9 @@ export function aiPostHandler(
       try {
         return res.status(202).json({ jobId: jobs.start(req.user.sub, () => work(body), failed) });
       } catch (err: any) {
-        return res.status(429).json({ error: err.message });
+        if (err instanceof TooManyJobsError) return res.status(429).json({ error: err.message });
+        failed(err);
+        return res.status(500).json({ error: err?.message || "could not start the interpretation" });
       }
     }
     try {
@@ -31,7 +34,8 @@ export function aiPostHandler(
   };
 }
 
-/** GET a job's state. It is visible only to the session that started it; anything else is a 404. */
+/** GET a job's state. It is visible only to the user who started it (their `sub`, so any of
+ *  their sessions); anything else is a 404. */
 export function aiJobHandler(jobs: JobStore) {
   return (req: any, res: any) => {
     const job = jobs.get(String(req.params?.id ?? "").slice(0, 64), req.user.sub);
