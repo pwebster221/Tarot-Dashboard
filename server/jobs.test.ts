@@ -133,3 +133,52 @@ test("an owner's finished jobs are capped: the oldest is dropped first", async (
   assert.equal(jobs.get(ids[2], "paul")?.status, "done");
   assert.equal(jobs.get(ids[3], "paul")?.status, "done");
 });
+
+// --- second review pass, PR #9 ---
+test("the same request from the same owner joins the job already running", async () => {
+  const jobs = new JobStore();
+  let runs = 0;
+  const d = deferred<string>();
+  const a = jobs.start("paul", () => { runs++; return d.promise; }, undefined, "deep:abc");
+  const b = jobs.start("paul", () => { runs++; return d.promise; }, undefined, "deep:abc");
+  assert.equal(a, b);
+  await tick();
+  assert.equal(runs, 1);
+  assert.notEqual(jobs.start("paul", async () => 1, undefined, "deep:other"), a);
+  assert.notEqual(jobs.start("someone-else", async () => 1, undefined, "deep:abc"), a);
+});
+
+test("a finished result nobody collected is handed to the same request; once collected, a new run starts", async () => {
+  const jobs = new JobStore();
+  const a = jobs.start("paul", async () => "READING", undefined, "deep:abc");
+  await tick();
+  const b = jobs.start("paul", async () => "SECOND", undefined, "deep:abc");
+  assert.equal(b, a);                                         // the page reloaded before collecting
+  assert.deepEqual(jobs.get(a, "paul"), { status: "done", result: "READING" });
+  const c = jobs.start("paul", async () => "THIRD", undefined, "deep:abc");
+  assert.notEqual(c, a);                                      // collected: asking again means again
+});
+
+test("a failed job is never joined: the same request runs afresh", async () => {
+  const jobs = new JobStore();
+  const a = jobs.start("paul", async () => { throw new Error("x"); }, undefined, "deep:abc");
+  await tick();
+  assert.notEqual(jobs.start("paul", async () => 1, undefined, "deep:abc"), a);
+});
+
+test("a job ended for running too long is reported to onError, and so is its late failure", async () => {
+  let now = 0;
+  const seen: string[] = [];
+  const d = deferred<string>();
+  const jobs = new JobStore({ maxRunMs: 1_000, now: () => now });
+  const id = jobs.start("paul", () => d.promise, (e: any) => seen.push(e.message));
+  now += 2_000;
+  jobs.get(id, "paul");
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /still running after/);
+  d.reject(new Error("socket hang up"));
+  await tick();
+  assert.equal(seen.length, 2);
+  assert.match(seen[1], /after it was ended.*socket hang up/);
+  assert.equal(jobs.get(id, "paul")?.status, "error");
+});

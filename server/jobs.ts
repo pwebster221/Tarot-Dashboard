@@ -12,7 +12,14 @@ export type JobView =
   | { status: "done"; result: unknown }
   | { status: "error"; error: string };
 
-interface Job { owner: string; view: JobView; startedAt: number; finishedAt: number | null }
+interface Job {
+  owner: string; view: JobView; startedAt: number; finishedAt: number | null;
+  /** What was asked, when the caller says; the same ask from the same owner joins this job. */
+  key?: string;
+  /** A done result has been handed out at least once. */
+  collected: boolean;
+  onError?: (err: unknown) => void;
+}
 
 /** Thrown by `start` when the owner is at the running cap: a refusal, not a fault. */
 export class TooManyJobsError extends Error {}
@@ -49,19 +56,30 @@ export class JobStore {
    * Run `work` in the background and return the id to collect it by. Throws TooManyJobsError
    * when the owner already has `maxRunning` jobs going. A failure becomes the job's error and
    * is handed to `onError` as well, so the caller can log it.
+   *
+   * With a `key` (what is being asked), a start joins the owner's job for that key if one is
+   * running, or finished with a result nobody has collected, and returns its id without running
+   * `work`. So a reload, a second tab, or a lost reply cannot pay for the same reading twice.
+   * A failed job, or a result already collected, is not joined: asking again means again.
    */
-  start(owner: string, work: () => Promise<unknown>, onError?: (err: unknown) => void): string {
+  start(owner: string, work: () => Promise<unknown>, onError?: (err: unknown) => void, key?: string): string {
     this.sweep();
+    if (key !== undefined) {
+      for (const [id, j] of this.jobs) {
+        if (j.owner !== owner || j.key !== key) continue;
+        if (j.view.status === "running" || (j.view.status === "done" && !j.collected)) return id;
+      }
+    }
     let running = 0;
     for (const j of this.jobs.values()) if (j.owner === owner && j.view.status === "running") running++;
     if (running >= this.maxRunning) {
       throw new TooManyJobsError(`${running} interpretations are already running; wait for one to finish`);
     }
     const id = randomUUID();
-    const job: Job = { owner, view: { status: "running" }, startedAt: this.now(), finishedAt: null };
+    const job: Job = { owner, view: { status: "running" }, startedAt: this.now(), finishedAt: null, key, collected: false, onError };
     this.jobs.set(id, job);
     // A job the sweep already ended (it ran past maxRunMs) keeps that outcome if its work
-    // settles later.
+    // settles later. Ending a job only stops waiting for it: the work itself is not cancelled.
     const settle = (view: JobView) => {
       if (job.view.status !== "running") return false;
       job.view = view;
@@ -73,8 +91,9 @@ export class JobStore {
       .then(
         (result) => { settle({ status: "done", result }); },
         (err) => {
-          if (!settle({ status: "error", error: err instanceof Error ? err.message : String(err) })) return;
-          try { onError?.(err); } catch { /* a logger must not undo the job's own outcome */ }
+          const message = err instanceof Error ? err.message : String(err);
+          // Reported even when the job was already ended, or the real cause never reaches the log.
+          this.report(job, settle({ status: "error", error: message }) ? err : new Error(`failed after it was ended: ${message}`));
         },
       );
     return id;
@@ -84,7 +103,13 @@ export class JobStore {
   get(id: string, owner: string): JobView | null {
     this.sweep();
     const job = this.jobs.get(id);
-    return job && job.owner === owner ? job.view : null;
+    if (!job || job.owner !== owner) return null;
+    if (job.view.status === "done") job.collected = true;
+    return job.view;
+  }
+
+  private report(job: Job, err: unknown): void {
+    try { job.onError?.(err); } catch { /* a logger must not undo the job's own outcome */ }
   }
 
   /**
@@ -97,8 +122,9 @@ export class JobStore {
     const finished = new Map<string, [string, number][]>();
     for (const [id, job] of this.jobs) {
       if (job.finishedAt === null && now - job.startedAt >= this.maxRunMs) {
-        job.view = { status: "error", error: "The interpretation took too long and was stopped. Please run it again." };
+        job.view = { status: "error", error: "The interpretation took too long and was given up on. Please run it again." };
         job.finishedAt = now;
+        this.report(job, new Error(`still running after ${Math.round(this.maxRunMs / 60_000)} min; given up on (its work was not cancelled)`));
       }
       if (job.finishedAt === null) continue;
       if (job.finishedAt <= now - this.ttlMs) { this.jobs.delete(id); continue; }

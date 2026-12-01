@@ -80,9 +80,9 @@ test("another session asking for the job gets a 404, as does an unknown id", asy
 test("past the running cap the start is refused with 429 and a reason", async () => {
   const jobs = new JobStore({ maxRunning: 1 });
   const post = aiPostHandler(jobs, "Deep", () => new Promise(() => {}), quiet);
-  await post(req({ async: true }), fakeRes());
+  await post(req({ async: true, card: "A" }), fakeRes());
   const res = fakeRes();
-  await post(req({ async: true }), res);
+  await post(req({ async: true, card: "B" }), res);      // a different request: a second job
   assert.equal(res.statusCode, 429);
   assert.match(res.body.error, /already running/);
 });
@@ -132,4 +132,27 @@ test("a fault while starting a job is a logged 500, not a 429", async () => {
   await aiPostHandler(new JobStore(), "Deep", async () => ({}), (...a) => logged.push(a))(noUser, res);
   assert.equal(res.statusCode, 500);
   assert.equal(logged.length, 1);
+});
+
+// --- second review pass, PR #9 ---
+test("two async starts with the same body share one job; a different body gets its own", async () => {
+  const jobs = new JobStore();
+  let runs = 0;
+  const post = aiPostHandler(jobs, "Deep", () => { runs++; return new Promise(() => {}); }, quiet);
+  const a = fakeRes(), b = fakeRes(), c = fakeRes();
+  await post(req({ async: true, card: { name: "Ten of Swords" }, extraReasoning: true }), a);
+  await post(req({ extraReasoning: true, card: { name: "Ten of Swords" }, async: true }), b);   // a reload: same request
+  await post(req({ async: true, card: { name: "Ten of Wands" }, extraReasoning: true }), c);
+  await tick();
+  assert.equal(a.body.jobId, b.body.jobId);
+  assert.notEqual(a.body.jobId, c.body.jobId);
+  assert.equal(runs, 2);
+});
+
+test("the same body on two endpoints is two jobs", async () => {
+  const jobs = new JobStore();
+  const a = fakeRes(), b = fakeRes();
+  await aiPostHandler(jobs, "Oracle", () => new Promise(() => {}), quiet)(req({ async: true, x: 1 }), a);
+  await aiPostHandler(jobs, "Trend", () => new Promise(() => {}), quiet)(req({ async: true, x: 1 }), b);
+  assert.notEqual(a.body.jobId, b.body.jobId);
 });

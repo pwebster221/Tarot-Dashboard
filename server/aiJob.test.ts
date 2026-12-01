@@ -186,5 +186,46 @@ test("a poll whose body never arrives is timed out too", async () => {
 });
 
 test("a start call that stalls fails with the fallback text instead of hanging", async () => {
-  await assert.rejects(runAiJob("/p", {}, "Failed to generate", { fetchFn: never, sleep: noSleep, requestTimeoutMs: 2 }), /Failed to generate/);
+  await assert.rejects(runAiJob("/p", {}, "Failed to generate", { fetchFn: never, sleep: noSleep, startTimeoutMs: 2 }), /Failed to generate/);
+});
+
+// --- second review pass, PR #9 ---
+import { MIN_FAILED_POLLS } from "../src/lib/aiJob.ts";
+import { insightError, isInsightError } from "../src/lib/insightError.ts";
+
+test("past the deadline one last poll is still made, so a job that finished while the page slept is collected", async () => {
+  let t = 0;
+  const { fetchFn, calls } = fakeFetch([reply(202, { jobId: "j1" }), reply(200, { status: "done", result: { result: "READY" } })]);
+  // The laptop slept: the first sleep returns 16 minutes later.
+  const out = await runAiJob("/p", {}, "fail", { fetchFn, sleep: async () => { t += 16 * 60_000; }, now: () => t });
+  assert.deepEqual(out, { result: "READY" });
+  assert.equal(calls.length, 2);
+});
+
+test("a long gap between two failed polls is not a two-minute outage", async () => {
+  let t = 0;
+  const gaps = [POLL_MS, 10 * 60_000, POLL_MS];           // fail, sleep ten minutes, fail, then recover
+  const { fetchFn } = fakeFetch([
+    reply(202, { jobId: "j1" }), new Error("down"), new Error("wifi reconnecting"),
+    reply(200, { status: "done", result: { result: "OK" } }),
+  ]);
+  assert.ok(MIN_FAILED_POLLS > 2);
+  const out = await runAiJob("/p", {}, "fail", { fetchFn, sleep: async () => { t += gaps.shift() ?? POLL_MS; }, now: () => t, deadlineMs: 60 * 60_000 });
+  assert.deepEqual(out, { result: "OK" });
+});
+
+test("the start call has its own, longer limit than a poll", async () => {
+  // A server that answers in place takes as long as the model does; a poll's 30 s would cut it off.
+  const slowStart = (_url: string) => new Promise<any>((r) => setTimeout(() => r(reply(200, { result: "IN PLACE" })), 40));
+  const out = await runAiJob("/p", {}, "fail", { fetchFn: slowStart, sleep: noSleep, requestTimeoutMs: 5, startTimeoutMs: 500 });
+  assert.deepEqual(out, { result: "IN PLACE" });
+});
+
+test("an insight error is recognisable, so a failed insight can be run again", () => {
+  const text = insightError(new Error("Lost contact"));
+  assert.equal(text, "Error generating insight: Lost contact");
+  assert.equal(isInsightError(text), true);
+  assert.equal(isInsightError("Paul, the week asks you to let a line of thought die."), false);
+  assert.equal(isInsightError(undefined), false);
+  assert.equal(isInsightError(""), false);
 });

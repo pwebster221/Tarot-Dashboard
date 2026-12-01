@@ -6,8 +6,14 @@
 export const POLL_MS = 2500;
 /** Stop asking after this long. The server ends a job itself at 20 minutes (JobStore maxRunMs). */
 export const DEADLINE_MS = 15 * 60_000;
-/** One request, headers and body together, may take this long before it is abandoned. */
+/** One poll, headers and body together, may take this long before it is abandoned. */
 export const REQUEST_TIMEOUT_MS = 30_000;
+/** The start call's own limit. A server that answers in place takes as long as the model does,
+ *  and nothing can arrive after the proxy's 100 seconds anyway. */
+export const START_TIMEOUT_MS = 100_000;
+/** ...and at least this many polls must have failed, so one failure either side of a sleeping
+ *  laptop is not read as a two-minute outage. */
+export const MIN_FAILED_POLLS = 5;
 /** Polls may keep failing for this long (a blip, a tunnel restart) before the wait is given up. */
 export const POLL_FAILURE_WINDOW_MS = 2 * 60_000;
 
@@ -18,6 +24,7 @@ export interface AiJobDeps {
   now?: () => number;
   deadlineMs?: number;
   requestTimeoutMs?: number;
+  startTimeoutMs?: number;
 }
 
 // Jobs started here and not yet collected, by request. When the wait is given up the server is
@@ -44,14 +51,14 @@ export async function runAiJob<T = any>(path: string, body: object, failText: st
 
   // Every request is short by design, so one that stalls (sent but never answered, or a body
   // that stops arriving) is abandoned and aborted instead of holding the wait open past its limits.
-  const timed = async <R>(run: (signal: AbortSignal) => Promise<R>): Promise<R> => {
+  const timed = async <R>(run: (signal: AbortSignal) => Promise<R>, limitMs = requestTimeoutMs): Promise<R> => {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         run(ctl.signal),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => { ctl.abort(); reject(new Error("request timed out")); }, requestTimeoutMs);
+          timer = setTimeout(() => { ctl.abort(); reject(new Error("request timed out")); }, limitMs);
         }),
       ]);
     } finally {
@@ -62,14 +69,20 @@ export async function runAiJob<T = any>(path: string, body: object, failText: st
   /** Poll one job to its end. `gone` means the server no longer knows it. */
   const collect = async (jobId: string): Promise<{ gone: boolean; result?: T }> => {
     let failingSince: number | null = null;
+    let failures = 0;
     let last401 = false;
     // A poll that got no usable answer. Ridden out until they have gone on for the whole window.
     const failedPoll = (was401: boolean) => {
       last401 = was401;
       if (failingSince === null) failingSince = now();
-      if (now() - failingSince >= POLL_FAILURE_WINDOW_MS) throw new Error(last401 ? SESSION_EXPIRED : LOST_CONTACT);
+      failures++;
+      if (failures >= MIN_FAILED_POLLS && now() - failingSince >= POLL_FAILURE_WINDOW_MS) {
+        throw new Error(last401 ? SESSION_EXPIRED : LOST_CONTACT);
+      }
     };
-    while (now() < deadline) {
+    // The deadline is checked after a poll, never before one: a page that slept past it still
+    // asks once, and collects a job that finished meanwhile.
+    for (let first = true; first || now() < deadline; first = false) {
       await sleep(POLL_MS);
       let status: number, ok: boolean, job: any;
       try {
@@ -84,7 +97,7 @@ export async function runAiJob<T = any>(path: string, body: object, failText: st
       if (status === 404) { pending.delete(key); return { gone: true }; }
       // A 401 can be one failed token refresh, not the end of the session: retry it like any other.
       if (!ok) { failedPoll(status === 401); continue; }
-      if (job?.status === "running") { failingSince = null; continue; }
+      if (job?.status === "running") { failingSince = null; failures = 0; continue; }
       if (job?.status === "done") { pending.delete(key); return { gone: false, result: job.result as T }; }
       if (job?.status === "error") { pending.delete(key); throw new Error(job.error || failText); }
       // A 200 that is not a job (an interstitial, a login page) is no answer at all.
@@ -109,7 +122,7 @@ export async function runAiJob<T = any>(path: string, body: object, failText: st
         signal,
       });
       return { status: res.status, ok: res.ok, body: await res.json().catch(() => null) };
-    });
+    }, deps.startTimeoutMs ?? START_TIMEOUT_MS);
   } catch {
     throw new Error(failText);
   }

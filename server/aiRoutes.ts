@@ -5,9 +5,25 @@
 // the 100 seconds a proxied request may stay open. Both handlers sit behind requireAuth, which
 // puts the signed-in user's subject on `req.user.sub`. Jobs are owned by that subject, so a
 // user's sessions share their jobs and their running cap.
+import { createHash } from "node:crypto";
 import { JobStore, TooManyJobsError } from "./jobs.ts";
 
 type Log = (...args: unknown[]) => void;
+
+/** JSON with object keys in sorted order, so the same request always reads the same. */
+function stableJson(v: any): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(",")}]`;
+  if (v && typeof v === "object") {
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+
+/** What is being asked of one endpoint: the endpoint and its request body, less the `async` flag. */
+export function requestKey(label: string, body: any): string {
+  const { async: _async, ...asked } = body ?? {};
+  return `${label}:${createHash("sha256").update(stableJson(asked)).digest("hex")}`;
+}
 
 /** The POST handler for one AI endpoint; `work` computes its payload from the request body. */
 export function aiPostHandler(
@@ -18,7 +34,7 @@ export function aiPostHandler(
     const failed = (err: unknown) => log(`[AI Server Error] ${label}:`, err);
     if (body.async === true) {
       try {
-        return res.status(202).json({ jobId: jobs.start(req.user.sub, () => work(body), failed) });
+        return res.status(202).json({ jobId: jobs.start(req.user.sub, () => work(body), failed, requestKey(label, body)) });
       } catch (err: any) {
         if (err instanceof TooManyJobsError) return res.status(429).json({ error: err.message });
         failed(err);
