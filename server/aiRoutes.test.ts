@@ -92,3 +92,34 @@ test("a missing body is treated as empty, not a crash", async () => {
   await aiPostHandler(new JobStore(), "Deep", async (b) => ({ keys: Object.keys(b).length }), quiet)(req(undefined), res);
   assert.deepEqual(res.body, { keys: 0 });
 });
+
+// The whole wire contract over real HTTP: the browser helper against the server handlers.
+test("over HTTP: the client helper starts a job, polls, and collects the result or the error", async () => {
+  const { default: express } = await import("express");
+  const { runAiJob } = await import("../src/lib/aiJob.ts");
+  const app = express();
+  app.use(express.json());
+  app.use((req: any, _res: any, next: any) => { req.user = { sub: "paul" }; next(); });
+  const jobs = new JobStore();
+  const slow = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  app.post("/api/ai/deep-interpretation", aiPostHandler(jobs, "Deep", async (b) => {
+    await slow(60);
+    if (b.fail) throw new Error("Claude declined: cyber");
+    return { result: `read ${b.card}`, summary: "S", sawAsync: b.async };
+  }, quiet));
+  app.get("/api/ai/jobs/:id", aiJobHandler(jobs));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${(server.address() as any).port}`;
+  const deps = { fetchFn: (url: string, init?: any) => fetch(base + url, init) as any, sleep: () => slow(15) };
+  try {
+    const ok = await runAiJob("/api/ai/deep-interpretation", { card: "Ten of Swords" }, "fail", deps);
+    assert.deepEqual(ok, { result: "read Ten of Swords", summary: "S", sawAsync: true });
+    await assert.rejects(runAiJob("/api/ai/deep-interpretation", { fail: true }, "fail", deps), /Claude declined: cyber/);
+    const plain = await fetch(base + "/api/ai/deep-interpretation", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ card: "X" }) });
+    assert.equal(plain.status, 200);
+    assert.equal((await plain.json()).result, "read X");
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
