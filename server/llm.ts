@@ -96,7 +96,17 @@ export async function callFable(system: string, user: string): Promise<string> {
   if (resp.stop_reason !== "refusal") return textOf(resp.content);
 
   console.warn(`[llm] ${FABLE_MODEL} declined (${refusalReason(resp) || "no reason given"}); retrying on ${FALLBACK_MODEL}`);
-  const second: any = await client().beta.messages.create({ ...request, model: FALLBACK_MODEL } as any);
+  let second: any;
+  try {
+    second = await client().beta.messages.create({ ...request, model: FALLBACK_MODEL } as any);
+  } catch (err: any) {
+    // The fallback could not be asked at all (no such route, rate limit, timeout). Keep why
+    // Fable declined beside it, or the caller sees only a gateway error.
+    throw new Error(
+      `Claude declined this request on ${FABLE_MODEL} (${refusalReason(resp) || "no reason was given"}), `
+      + `and the retry on ${FALLBACK_MODEL} failed: ${err?.message || err}`,
+    );
+  }
   if (second.stop_reason !== "refusal") return textOf(second.content);
 
   const reason = refusalReason(second) || refusalReason(resp) || "no reason was given";

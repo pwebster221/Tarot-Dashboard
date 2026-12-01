@@ -31,7 +31,12 @@ export interface ReadGate {
   required: { name: string; args: any };
 }
 
-/** The error a refused turn throws, carrying the reason the API gave when it gave one. */
+/**
+ * The error a refused turn throws, carrying the reason the API gave when it gave one. Its
+ * caller (`interpret` in server.ts) logs it and makes a single-shot completion instead, so this
+ * reason reaches the service log, not the dashboard. The loop itself does not try the fallback
+ * model: the single-shot path does.
+ */
 function declined(resp: any): Error {
   const reason = refusalReason(resp);
   return new Error(`Claude declined during reasoning${reason ? `: ${reason}` : ""}`);

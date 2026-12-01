@@ -1,5 +1,8 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { callFable, client, viaLiteLLM, _setClient, textOf, refusalReason, FABLE_MODEL, FALLBACK_MODEL } from "./llm.ts";
 
 afterEach(() => { _setClient(null); });
@@ -52,7 +55,7 @@ test("the fallback model is Opus 5.5", () => {
 });
 
 test("a Fable refusal is retried on the fallback model as a request of its own", async () => {
-  // A gateway (LiteLLM) drops the server-side fallback, so the refusal comes back from Fable.
+  // No server-side fallback is requested, so a Fable refusal always comes back as-is.
   const calls = scripted([refused(CYBER), { stop_reason: "end_turn", content: [{ type: "text", text: "FROM OPUS" }] }]);
   assert.equal(await callFable("sys", "usr"), "FROM OPUS");
   assert.equal(calls.length, 2);
@@ -72,6 +75,27 @@ test("callFable throws with the stated reason when the fallback model refuses to
     return true;
   });
   assert.equal(calls.length, 2);
+});
+
+test("a fallback request that fails outright still reports why Fable declined", async () => {
+  // e.g. the gateway has no route for the fallback model: the refusal reason must not be lost.
+  let n = 0;
+  _setClient({ beta: { messages: { create: async () => {
+    if (n++ === 0) return refused(CYBER);
+    throw new Error("404 model claude-opus-5-5 not found");
+  } } } });
+  await assert.rejects(() => callFable("s", "u"), (err: Error) => {
+    assert.ok(err.message.includes(CYBER), err.message);
+    assert.ok(err.message.includes(FALLBACK_MODEL), err.message);
+    assert.ok(err.message.includes("404 model claude-opus-5-5 not found"), err.message);
+    return true;
+  });
+});
+
+test(".env.example names the LiteLLM routes the code asks for", () => {
+  const example = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".env.example"), "utf8");
+  assert.ok(example.includes(FABLE_MODEL), "primary route missing from the template");
+  assert.ok(example.includes(FALLBACK_MODEL), "fallback route missing from the template");
 });
 
 test("a refusal with no stated reason says so instead of leaving the reason blank", async () => {
