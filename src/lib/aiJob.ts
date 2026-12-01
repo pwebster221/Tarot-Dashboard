@@ -6,6 +6,8 @@
 export const POLL_MS = 2500;
 /** Stop asking after this long. The server ends a job itself at 20 minutes (JobStore maxRunMs). */
 export const DEADLINE_MS = 15 * 60_000;
+/** One request, headers and body together, may take this long before it is abandoned. */
+export const REQUEST_TIMEOUT_MS = 30_000;
 /** Polls may keep failing for this long (a blip, a tunnel restart) before the wait is given up. */
 export const POLL_FAILURE_WINDOW_MS = 2 * 60_000;
 
@@ -15,6 +17,7 @@ export interface AiJobDeps {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   deadlineMs?: number;
+  requestTimeoutMs?: number;
 }
 
 // Jobs started here and not yet collected, by request. When the wait is given up the server is
@@ -37,6 +40,24 @@ export async function runAiJob<T = any>(path: string, body: object, failText: st
   const now = deps.now ?? Date.now;
   const deadline = now() + (deps.deadlineMs ?? DEADLINE_MS);
   const key = `${path}\n${JSON.stringify(body)}`;
+  const requestTimeoutMs = deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+
+  // Every request is short by design, so one that stalls (sent but never answered, or a body
+  // that stops arriving) is abandoned and aborted instead of holding the wait open past its limits.
+  const timed = async <R>(run: (signal: AbortSignal) => Promise<R>): Promise<R> => {
+    const ctl = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        run(ctl.signal),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => { ctl.abort(); reject(new Error("request timed out")); }, requestTimeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   /** Poll one job to its end. `gone` means the server no longer knows it. */
   const collect = async (jobId: string): Promise<{ gone: boolean; result?: T }> => {
@@ -50,17 +71,19 @@ export async function runAiJob<T = any>(path: string, body: object, failText: st
     };
     while (now() < deadline) {
       await sleep(POLL_MS);
-      let res: HttpReply;
+      let status: number, ok: boolean, job: any;
       try {
-        res = await fetchFn(`/api/ai/jobs/${encodeURIComponent(jobId)}`);
+        ({ status, ok, job } = await timed(async (signal) => {
+          const res = await fetchFn(`/api/ai/jobs/${encodeURIComponent(jobId)}`, { signal });
+          return { status: res.status, ok: res.ok, job: res.ok ? await res.json().catch(() => null) : null };
+        }));
       } catch {
         failedPoll(false);
         continue;
       }
-      if (res.status === 404) { pending.delete(key); return { gone: true }; }
+      if (status === 404) { pending.delete(key); return { gone: true }; }
       // A 401 can be one failed token refresh, not the end of the session: retry it like any other.
-      if (!res.ok) { failedPoll(res.status === 401); continue; }
-      const job = await res.json().catch(() => null);
+      if (!ok) { failedPoll(status === 401); continue; }
       if (job?.status === "running") { failingSince = null; continue; }
       if (job?.status === "done") { pending.delete(key); return { gone: false, result: job.result as T }; }
       if (job?.status === "error") { pending.delete(key); throw new Error(job.error || failText); }
@@ -76,21 +99,22 @@ export async function runAiJob<T = any>(path: string, body: object, failText: st
     if (!got.gone) return got.result as T;
   }
 
-  let started: HttpReply;
+  let started: { status: number; ok: boolean; body: any };
   try {
-    started = await fetchFn(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, async: true }),
+    started = await timed(async (signal) => {
+      const res = await fetchFn(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, async: true }),
+        signal,
+      });
+      return { status: res.status, ok: res.ok, body: await res.json().catch(() => null) };
     });
   } catch {
     throw new Error(failText);
   }
-  if (!started.ok) {
-    const err = await started.json().catch(() => null);
-    throw new Error(err?.error || failText);
-  }
-  const first = await started.json().catch(() => null);
+  if (!started.ok) throw new Error(started.body?.error || failText);
+  const first = started.body;
   if (first === null) throw new Error(failText);
   // A server that answered in place (no job) has already sent the result.
   if (started.status !== 202 || !first.jobId) return first as T;

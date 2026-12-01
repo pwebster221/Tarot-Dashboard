@@ -161,3 +161,30 @@ test("a start call that fails to send, or succeeds without JSON, reports the fal
   const b = fakeFetch([reply(200, undefined)]);
   await assert.rejects(runAiJob("/p", {}, "Failed to generate", { fetchFn: b.fetchFn, sleep: noSleep }), /Failed to generate/);
 });
+
+// --- Copilot, PR #9: a stalled request must not hold the wait open ---
+const never = () => new Promise<any>(() => {});
+
+test("a poll that stalls is timed out and counted as a failed poll", async () => {
+  const c = clock();
+  const seen: any[] = [];
+  const fetchFn = (url: string, init?: any) => {
+    if (!url.includes("/jobs/")) return Promise.resolve(reply(202, { jobId: "j1" }));
+    seen.push(init?.signal);
+    return never();
+  };
+  await assert.rejects(runAiJob("/p", {}, "fail", { fetchFn, ...c, requestTimeoutMs: 2 }), /lost contact/i);
+  assert.ok(seen[0] instanceof AbortSignal && seen[0].aborted, "the stalled request was aborted");
+});
+
+test("a poll whose body never arrives is timed out too", async () => {
+  const c = clock();
+  const fetchFn = async (url: string) => url.includes("/jobs/")
+    ? { ok: true, status: 200, json: never }
+    : reply(202, { jobId: "j1" });
+  await assert.rejects(runAiJob("/p", {}, "fail", { fetchFn, ...c, requestTimeoutMs: 2 }), /lost contact/i);
+});
+
+test("a start call that stalls fails with the fallback text instead of hanging", async () => {
+  await assert.rejects(runAiJob("/p", {}, "Failed to generate", { fetchFn: never, sleep: noSleep, requestTimeoutMs: 2 }), /Failed to generate/);
+});
