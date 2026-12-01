@@ -92,6 +92,16 @@ test("a fallback request that fails outright still reports why Fable declined", 
   });
 });
 
+test("a reply with no text is an error naming the stop reason, not an empty interpretation", async () => {
+  scripted([{ stop_reason: "max_tokens", content: [{ type: "thinking", thinking: "..." }] }]);
+  await assert.rejects(() => callFable("s", "u"), /no text.*max_tokens/);
+});
+
+test("a fallback reply with no text is an error too", async () => {
+  scripted([refused(CYBER), { stop_reason: "max_tokens", content: [] }]);
+  await assert.rejects(() => callFable("s", "u"), /claude-opus-5-5.*no text.*max_tokens/);
+});
+
 test(".env.example names the LiteLLM routes the code asks for", () => {
   const example = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".env.example"), "utf8");
   assert.ok(example.includes(FABLE_MODEL), "primary route missing from the template");

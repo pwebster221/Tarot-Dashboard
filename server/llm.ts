@@ -74,6 +74,13 @@ export function refusalReason(resp: any): string {
   return "";
 }
 
+/** The reply's text, or an error when it has none: a blank must not pass for a reading. */
+function textOrThrow(resp: any, model: string): string {
+  const text = textOf(resp?.content);
+  if (!text) throw new Error(`${model} returned no text (stop_reason: ${resp?.stop_reason ?? "unknown"})`);
+  return text;
+}
+
 /**
  * One single-shot Claude Fable 5 completion. A refusal is retried once on FALLBACK_MODEL as
  * a request of its own; if that is refused too, this throws with the stated reason so callers
@@ -93,7 +100,7 @@ export async function callFable(system: string, user: string): Promise<string> {
     messages: [{ role: "user", content: user }],
   };
   const resp: any = await client().beta.messages.create({ ...request, model: FABLE_MODEL } as any);
-  if (resp.stop_reason !== "refusal") return textOf(resp.content);
+  if (resp.stop_reason !== "refusal") return textOrThrow(resp, FABLE_MODEL);
 
   console.warn(`[llm] ${FABLE_MODEL} declined (${refusalReason(resp) || "no reason given"}); retrying on ${FALLBACK_MODEL}`);
   let second: any;
@@ -107,7 +114,7 @@ export async function callFable(system: string, user: string): Promise<string> {
       + `and the retry on ${FALLBACK_MODEL} failed: ${err?.message || err}`,
     );
   }
-  if (second.stop_reason !== "refusal") return textOf(second.content);
+  if (second.stop_reason !== "refusal") return textOrThrow(second, FALLBACK_MODEL);
 
   const reason = refusalReason(second) || refusalReason(resp) || "no reason was given";
   throw new Error(`Claude declined this request on ${FABLE_MODEL} and on ${FALLBACK_MODEL}: ${reason}`);
