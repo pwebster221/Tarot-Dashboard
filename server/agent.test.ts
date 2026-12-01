@@ -51,6 +51,12 @@ test("agent throws on refusal", async () => {
   await assert.rejects(() => runReasoningAgent("s", "u", [], { async run() { return ""; } }, 4), /declined/);
 });
 
+test("a refusal in the loop carries the reason the API gave", async () => {
+  const { client } = fakeClient([{ stop_reason: "refusal", content: [], stop_details: { type: "refusal", explanation: "blocked: cyber" } }]);
+  _setClient(client);
+  await assert.rejects(() => runReasoningAgent("s", "u", [], { async run() { return ""; } }, 4), /declined during reasoning: blocked: cyber/);
+});
+
 test("runner throw becomes a tool-result error string, not a crash", async () => {
   const { client, calls } = fakeClient([
     { stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu1", name: "boom", input: {} }] },
@@ -232,6 +238,12 @@ test("gate: a refusal during the read throws so the caller can degrade", async (
   const { client } = fakeClient([{ stop_reason: "refusal", content: [] }]);
   _setClient(client);
   await assert.rejects(runGatedAgent("s", GATE, gateTools, { async run() { return ""; } }), /declined/);
+});
+
+test("gate: a refusal during the read carries the reason the API gave", async () => {
+  const { client } = fakeClient([{ stop_reason: "refusal", content: [], stop_details: { type: "refusal", explanation: "blocked: cyber" } }]);
+  _setClient(client);
+  await assert.rejects(runGatedAgent("s", GATE, gateTools, { async run() { return ""; } }), /declined during reasoning: blocked: cyber/);
 });
 
 test("gate: a required call that fails throws rather than writing ungated", async () => {

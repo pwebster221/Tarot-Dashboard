@@ -1,8 +1,8 @@
 // server/llm.ts — single-shot completions against Claude Fable 5 via the
 // Anthropic SDK. Interpretations previously ran on the local LiteLLM model
-// `alder-1-0`; they now run on Claude Fable 5 with a server-side refusal
-// fallback to Opus 4.8. This module also owns the shared Anthropic client that
-// the reasoning loop (server/agent.ts) reuses.
+// `alder-1-0`; they now run on Claude Fable 5, and a refusal is retried on
+// Opus 5.5. This module also owns the shared Anthropic client that the
+// reasoning loop (server/agent.ts) reuses.
 //
 // Two doors to Claude (2026-11-28): Anthropic directly (ANTHROPIC_API_KEY), or, with
 // CLAUDE_VIA_LITELLM=1, LiteLLM's Anthropic-compatible /v1/messages on LITELLM_BASE with
@@ -12,7 +12,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 
 export const FABLE_MODEL = "claude-fable-5";
-export const FALLBACK_MODEL = "claude-opus-4-8";
+export const FALLBACK_MODEL = "claude-opus-5-5";
 export const MAX_TOKENS = 8192;
 // Interpretations are creative synthesis, not hard multi-step reasoning; medium
 // effort is the quality/latency sweet spot for the interpretation UX.
@@ -64,24 +64,44 @@ export function textOf(content: any[]): string {
 }
 
 /**
- * One single-shot Claude Fable 5 completion. Ships the server-side refusal
- * fallback (Fable → Opus 4.8) by default; a fully-refused chain throws so
- * callers can degrade gracefully. Fable's thinking is always on and never
- * configured here (an explicit `thinking` config is rejected); depth is tuned
- * with `output_config.effort`.
+ * Why a refused reply was refused, as the API stated it: the explanation, else the category,
+ * else "". Callers put it in the error so the dashboard shows the reason, not just the fact.
+ */
+export function refusalReason(resp: any): string {
+  const d = resp?.stop_details;
+  if (typeof d?.explanation === "string" && d.explanation.trim()) return d.explanation.trim();
+  if (typeof d?.category === "string" && d.category.trim()) return `category: ${d.category.trim()}`;
+  return "";
+}
+
+/**
+ * One single-shot Claude Fable 5 completion. A refusal is retried once on FALLBACK_MODEL as
+ * a request of its own; if that is refused too, this throws with the stated reason so callers
+ * can degrade gracefully. The server-side fallback is still requested, but it is not relied
+ * on: a refusal is an ordinary 200 reply, and behind a gateway (CLAUDE_VIA_LITELLM=1) the
+ * `fallbacks` field never reaches Anthropic, so the refusal came back from Fable unhandled
+ * (2026-12-01). Fable's thinking is always on and never configured here (an explicit
+ * `thinking` config is rejected); depth is tuned with `output_config.effort`.
  */
 export async function callFable(system: string, user: string): Promise<string> {
-  const resp: any = await client().beta.messages.create({
-    model: FABLE_MODEL,
+  const request = {
     max_tokens: MAX_TOKENS,
     output_config: { effort: EFFORT },
-    betas: ["server-side-fallback-2026-06-01"],
-    fallbacks: [{ model: FALLBACK_MODEL }],
     system,
     messages: [{ role: "user", content: user }],
+  };
+  const resp: any = await client().beta.messages.create({
+    ...request,
+    model: FABLE_MODEL,
+    betas: ["server-side-fallback-2026-06-01"],
+    fallbacks: [{ model: FALLBACK_MODEL }],
   } as any);
-  if (resp.stop_reason === "refusal") {
-    throw new Error("Claude declined this request (fallback chain exhausted)");
-  }
-  return textOf(resp.content);
+  if (resp.stop_reason !== "refusal") return textOf(resp.content);
+
+  console.warn(`[llm] ${FABLE_MODEL} declined (${refusalReason(resp) || "no reason given"}); retrying on ${FALLBACK_MODEL}`);
+  const second: any = await client().beta.messages.create({ ...request, model: FALLBACK_MODEL } as any);
+  if (second.stop_reason !== "refusal") return textOf(second.content);
+
+  const reason = refusalReason(second) || refusalReason(resp) || "no reason was given";
+  throw new Error(`Claude declined this request on ${FABLE_MODEL} and on ${FALLBACK_MODEL}: ${reason}`);
 }

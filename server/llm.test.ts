@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { callFable, client, viaLiteLLM, _setClient, textOf, FABLE_MODEL, FALLBACK_MODEL } from "./llm.ts";
+import { callFable, client, viaLiteLLM, _setClient, textOf, refusalReason, FABLE_MODEL, FALLBACK_MODEL } from "./llm.ts";
 
 afterEach(() => { _setClient(null); });
 
@@ -33,9 +33,55 @@ test("callFable sends a Fable request with refusal fallback, no thinking config"
   assert.equal(captured.thinking, undefined); // Fable thinking is always on; never configured
 });
 
-test("callFable throws when the fallback chain is fully refused", async () => {
-  _setClient({ beta: { messages: { create: async () => ({ stop_reason: "refusal", content: [] }) } } });
-  await assert.rejects(() => callFable("s", "u"), /declined/);
+const CYBER = "This request triggered restrictions on violative cyber content.";
+const refused = (explanation?: string) => ({
+  stop_reason: "refusal", content: [],
+  ...(explanation ? { stop_details: { type: "refusal", category: null, explanation } } : {}),
+});
+/** A stub client that replies in order and records every request. */
+function scripted(replies: any[]) {
+  const calls: any[] = [];
+  _setClient({ beta: { messages: { create: async (params: any) => { calls.push(params); return replies.shift(); } } } });
+  return calls;
+}
+
+test("the fallback model is Opus 5.5", () => {
+  assert.equal(FALLBACK_MODEL, "claude-opus-5-5");
+});
+
+test("a Fable refusal is retried on the fallback model as a request of its own", async () => {
+  // A gateway (LiteLLM) drops the server-side fallback, so the refusal comes back from Fable.
+  const calls = scripted([refused(CYBER), { stop_reason: "end_turn", content: [{ type: "text", text: "FROM OPUS" }] }]);
+  assert.equal(await callFable("sys", "usr"), "FROM OPUS");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].model, FALLBACK_MODEL);
+  assert.equal(calls[1].fallbacks, undefined);
+  assert.equal(calls[1].betas, undefined);
+  assert.equal(calls[1].system, "sys");
+  assert.deepEqual(calls[1].messages, [{ role: "user", content: "usr" }]);
+  assert.equal(calls[1].thinking, undefined);
+});
+
+test("callFable throws with the stated reason when the fallback model refuses too", async () => {
+  const calls = scripted([refused("first reason"), refused(CYBER)]);
+  await assert.rejects(() => callFable("s", "u"), (err: Error) => {
+    assert.match(err.message, /declined/);
+    assert.ok(err.message.includes(CYBER), err.message);
+    return true;
+  });
+  assert.equal(calls.length, 2);
+});
+
+test("a refusal with no stated reason says so instead of leaving the reason blank", async () => {
+  scripted([refused(), refused()]);
+  await assert.rejects(() => callFable("s", "u"), /declined.*no reason was given/);
+});
+
+test("refusalReason reads the explanation, then the category, then nothing", () => {
+  assert.equal(refusalReason(refused(CYBER)), CYBER);
+  assert.equal(refusalReason({ stop_reason: "refusal", stop_details: { type: "refusal", category: "cyber", explanation: null } }), "category: cyber");
+  assert.equal(refusalReason(refused()), "");
+  assert.equal(refusalReason(null), "");
 });
 
 test("callFable throws when ANTHROPIC_API_KEY is unset", async () => {
