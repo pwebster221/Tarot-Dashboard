@@ -3,6 +3,7 @@ import { Check, Sun, ArrowLeft, Sparkles, Loader2, Edit2, Save, Bookmark } from 
 import { DrawnCard, Reading } from '../types';
 import Markdown from 'react-markdown';
 import { generateDeepInterpretation, generateOracleInsight, fetchCardMeaning } from '../lib/ai';
+import { insightError, isInsightError } from '../lib/insightError';
 import { useExtraReasoning } from '../lib/useExtraReasoning';
 import { ExtraReasoningToggle } from './ExtraReasoningToggle';
 
@@ -152,7 +153,8 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
     // Fresh-insight cache is keyed by reasoning mode so toggling regenerates
     // instead of returning the other mode's cached result.
     const cacheKey = `card-${selectedCard.card.id}-${selectedCard.position.name}-${extraReasoning ? 'r' : 's'}`;
-    if (insightCache[cacheKey]) return; // already generated for this mode
+    // Already generated for this mode. A failure is not a result: it can be run again.
+    if (insightCache[cacheKey] && !isInsightError(insightCache[cacheKey])) return;
 
     setIsGenerating(true);
     try {
@@ -168,7 +170,7 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
       if (summary) setSummaryCache(prev => ({ ...prev, [sk]: summary }));
     } catch (err: any) {
       console.error(err);
-      setInsightCache(prev => ({ ...prev, [cacheKey]: `Error generating insight: ${err.message}` }));
+      setInsightCache(prev => ({ ...prev, [cacheKey]: insightError(err) }));
     } finally {
       setIsGenerating(false);
     }
@@ -176,7 +178,7 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
 
   const handleGenerateOracleInsight = async () => {
     const cacheKey = `oracle-${reading.id}-${extraReasoning ? 'r' : 's'}`;
-    if (insightCache[cacheKey]) return;
+    if (insightCache[cacheKey] && !isInsightError(insightCache[cacheKey])) return;
     if (!allCardsInterpreted) return; // gated: interpret every card first
 
     setIsGenerating(true);
@@ -194,7 +196,7 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
       setInsightCache(prev => ({ ...prev, [cacheKey]: insight }));
     } catch (err: any) {
       console.error(err);
-      setInsightCache(prev => ({ ...prev, [cacheKey]: `Error generating insight: ${err.message}` }));
+      setInsightCache(prev => ({ ...prev, [cacheKey]: insightError(err) }));
     } finally {
       setIsGenerating(false);
     }

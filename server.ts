@@ -19,6 +19,8 @@ import {
 } from "./server/reporeason.ts";
 import { initMani, maniReady, maniAttune, profileForCard } from "./server/mani.ts";
 import { registerAuthRoutes, requireAuth, requireAdmin } from "./server/auth.ts";
+import { JobStore } from "./server/jobs.ts";
+import { aiPostHandler, aiJobHandler } from "./server/aiRoutes.ts";
 import { upsertNote, deleteNote, saveInsight, unsaveInsight, getAnnotations, getTrendInsight, setTrendInsight, completeOnboarding, getCardMeaning, getSpreads, getSpreadDescription, updateSpread, createSpread } from "./server/userData.ts";
 // MCP scaffolding — kept dormant; used only when ENABLE_MCP=true (see startServer).
 import { EventSource } from "eventsource";
@@ -230,141 +232,131 @@ async function startServer() {
     }
   });
 
-  // AI Generation endpoints
-  app.post("/api/ai/deep-interpretation", async (req, res) => {
-    try {
-      const { card, reading, graphContext } = req.body;
-      const cardName = card?.card?.name;
-      const today = new Date().toISOString().slice(0, 10);
-      // Client opt-in (dashboard "Extra reasoning" toggle). Absent → false, so
-      // non-UI callers default to the cheap single-shot path.
-      const wantReasoning = req.body.extraReasoning === true;
+  // AI Generation endpoints: answered in place, or as a job the dashboard polls (server/aiRoutes.ts).
+  const aiJobs = new JobStore();
+  const aiRoute = (route: string, label: string, work: (body: any) => Promise<object>) =>
+    app.post(route, aiPostHandler(aiJobs, label, work));
+  app.get("/api/ai/jobs/:id", aiJobHandler(aiJobs));
 
-      if (reading) {
-        reading.question = clampStr(reading.question, 1000);
-        reading.querent = clampStr(reading.querent, 200);
-        reading.summary = clampStr(reading.summary, 2000);
-      }
-      if (card) card.specificMeaning = clampStr(card.specificMeaning, 1000);
-      const safeGraph = clampStr(graphContext, 4000);
+  aiRoute("/api/ai/deep-interpretation", "Deep Interpretation", async (body) => {
+    const { card, reading, graphContext } = body;
+    const cardName = card?.card?.name;
+    const today = new Date().toISOString().slice(0, 10);
+    // Client opt-in (dashboard "Extra reasoning" toggle). Absent → false, so
+    // non-UI callers default to the cheap single-shot path.
+    const wantReasoning = body.extraReasoning === true;
 
-      // Reasoning vs single-shot produce different results — key the cache on the mode too.
-      const promptHash = createHash("sha256")
-        .update(JSON.stringify({ card, reading, graphContext: safeGraph, wantReasoning, dossier: DOSSIER_VERSION }))
-        .digest("hex").slice(0, 32);
-      const cacheKey = `${promptHash}-${today}`;
-
-      let result: string;
-      if (_cardInsightCache.has(cacheKey)) {
-        result = _cardInsightCache.get(cacheKey)!;
-      } else {
-        // Mani attune enrichment (best-effort; "" when disabled/unreachable).
-        let mani = "";
-        if (maniReady()) {
-          const q = `${card?.card?.name} (${card?.isReversed ? "Reversed" : "Upright"}) in the `
-            + `"${card?.position?.name}" position. Question: ${reading?.question || "(none)"}. `
-            + `Specific meaning in spread: ${card?.specificMeaning || "(none)"}.`;
-          const convId = `arcanum-${reading?.id || "r"}-${card?.position?.id || card?.card?.id || cardName || "c"}`;
-          mani = await maniAttune(q, profileForCard(card), convId);
-        }
-        // Canonical decan-derived meaning from the graph (Archetype composition).
-        const gm = await getCardMeaning(cardName);
-        // The card's Persona skill (Major/Majestic/Minor) is injected into the
-        // system prompt so the model interprets AS that card.
-        const persona = getPersonaForCard(cardName);
-        // The dossier is the reading's material; the chart reaches a card only through it.
-        const text = { composition: gm?.meaning, correspondences: safeGraph, traditional: card?.card?.generalMeaning };
-        const dossier = buildDossier(cardName, (await getRisingPoint()) ?? undefined, text);
-        const overlay = await getChartOverlay();
-        const company = occupantsOf(cardName, overlay);
-        const { system, user, gate } = buildDeepPrompt(card, reading, dossier, { mani, persona, company: renderCompany(company) }, text);
-        const required = { name: "reason_explore", args: { symbol: cardName } };
-        const r = await interpret(system, user, wantReasoning, gate && { ...gate, required });
-        const checked = await enforceChartGate(
-          r.text,
-          (t) => flagChartBodies(t, overlay, company),
-          (flags) => callFable(system, rewriteRequest(user, r.text, flags)),
-        );
-        if (checked.flagged.length) console.warn(`[chart gate] ${cardName}: still flagged after retry:`, checked.flagged);
-        result = checked.text;
-        // Only cache a reasoned reading the check passed untouched: verify granted that text.
-        if (r.reasoned && !checked.rewritten && !checked.flagged.length) cacheInsight(cacheKey, result);
-      }
-      // Independent per-card summary — context for the whole-spread Oracle synthesis.
-      let summary = "";
-      try {
-        const sp = buildSummaryPrompt(cardName, card?.position?.name || "", result);
-        summary = await callFable(sp.system, sp.user);
-      } catch (err) {
-        console.error("[AI] summary generation failed (non-fatal):", err);
-      }
-      res.json({ result, summary });
-    } catch (err: any) {
-      console.error("[AI Server Error] Deep Interpretation:", err);
-      res.status(500).json({ error: err.message });
+    if (reading) {
+      reading.question = clampStr(reading.question, 1000);
+      reading.querent = clampStr(reading.querent, 200);
+      reading.summary = clampStr(reading.summary, 2000);
     }
-  });
+    if (card) card.specificMeaning = clampStr(card.specificMeaning, 1000);
+    const safeGraph = clampStr(graphContext, 4000);
 
-  app.post("/api/ai/oracle-insight", async (req, res) => {
-    try {
-      const { reading } = req.body;
-      const wantReasoning = req.body.extraReasoning === true;
-      // The Oracle reads the card reads. Only the seven-card atomic spread keeps its transit source,
-      // and that source is the sky at the reading's own moment, not today's.
-      const sky = oracleSky(reading);
-      if (sky.kind === "undated") console.warn(`[oracle] atomic reading ${reading?.id ?? "?"} has no usable date: ${JSON.stringify(reading?.date)}`);
-      const astro = sky.kind === "at" ? await getAstroContext(undefined, undefined, sky.at)
-        : sky.kind === "undated" ? sky.note : "";
+    // Reasoning vs single-shot produce different results — key the cache on the mode too.
+    const promptHash = createHash("sha256")
+      .update(JSON.stringify({ card, reading, graphContext: safeGraph, wantReasoning, dossier: DOSSIER_VERSION }))
+      .digest("hex").slice(0, 32);
+    const cacheKey = `${promptHash}-${today}`;
+
+    let result: string;
+    if (_cardInsightCache.has(cacheKey)) {
+      result = _cardInsightCache.get(cacheKey)!;
+    } else {
+      // Mani attune enrichment (best-effort; "" when disabled/unreachable).
       let mani = "";
       if (maniReady()) {
-        const q = `Whole-reading Oracle synthesis. Question: ${reading?.question || "(none)"}. `
-          + `Cards: ${(reading?.drawnCards || []).map((c: any) => c?.card?.name).filter(Boolean).join(", ")}.`;
-        mani = await maniAttune(q, "jung", `arcanum-oracle-${reading?.id || "r"}`);
+        const q = `${card?.card?.name} (${card?.isReversed ? "Reversed" : "Upright"}) in the `
+          + `"${card?.position?.name}" position. Question: ${reading?.question || "(none)"}. `
+          + `Specific meaning in spread: ${card?.specificMeaning || "(none)"}.`;
+        const convId = `arcanum-${reading?.id || "r"}-${card?.position?.id || card?.card?.id || cardName || "c"}`;
+        mani = await maniAttune(q, profileForCard(card), convId);
       }
-      const spreadDef = reading?.type ? await getSpreadDescription(reading.type) : null;
-      // Canonical decan-derived meanings for each distinct drawn card (graph Archetype composition).
-      const cardMeanings: Record<string, string> = {};
-      const names = [...new Set((reading?.drawnCards || []).map((c: any) => c?.card?.name).filter(Boolean))];
-      for (const n of names) {
-        const gm = await getCardMeaning(n as string);
-        if (gm?.meaning) cardMeanings[n as string] = gm.meaning;
-      }
-      const { system, user } = buildOraclePrompt(reading, astro, mani, spreadDef?.description || "", cardMeanings);
-      const { text } = await interpret(system, user, wantReasoning);
-      res.json({ result: text });
-    } catch (err: any) {
-      console.error("[AI Server Error] Oracle Insight:", err);
-      res.status(500).json({ error: err.message });
+      // Canonical decan-derived meaning from the graph (Archetype composition).
+      const gm = await getCardMeaning(cardName);
+      // The card's Persona skill (Major/Majestic/Minor) is injected into the
+      // system prompt so the model interprets AS that card.
+      const persona = getPersonaForCard(cardName);
+      // The dossier is the reading's material; the chart reaches a card only through it.
+      const text = { composition: gm?.meaning, correspondences: safeGraph, traditional: card?.card?.generalMeaning };
+      const dossier = buildDossier(cardName, (await getRisingPoint()) ?? undefined, text);
+      const overlay = await getChartOverlay();
+      const company = occupantsOf(cardName, overlay);
+      const { system, user, gate } = buildDeepPrompt(card, reading, dossier, { mani, persona, company: renderCompany(company) }, text);
+      const required = { name: "reason_explore", args: { symbol: cardName } };
+      const r = await interpret(system, user, wantReasoning, gate && { ...gate, required });
+      const checked = await enforceChartGate(
+        r.text,
+        (t) => flagChartBodies(t, overlay, company),
+        (flags) => callFable(system, rewriteRequest(user, r.text, flags)),
+      );
+      if (checked.flagged.length) console.warn(`[chart gate] ${cardName}: still flagged after retry:`, checked.flagged);
+      result = checked.text;
+      // Only cache a reasoned reading the check passed untouched: verify granted that text.
+      if (r.reasoned && !checked.rewritten && !checked.flagged.length) cacheInsight(cacheKey, result);
     }
+    // Independent per-card summary — context for the whole-spread Oracle synthesis.
+    let summary = "";
+    try {
+      const sp = buildSummaryPrompt(cardName, card?.position?.name || "", result);
+      summary = await callFable(sp.system, sp.user);
+    } catch (err) {
+      console.error("[AI] summary generation failed (non-fatal):", err);
+    }
+    return { result, summary };
   });
 
-  app.post("/api/ai/trend-insight", async (req, res) => {
-    try {
-      const { readings } = req.body;
-      const wantReasoning = req.body.extraReasoning === true;
-      const astro = await getAstroContext();
-      let mani = "";
-      if (maniReady()) {
-        const q = `Cross-reading trend synthesis over ${(readings || []).length} readings; `
-          + `identify overarching themes and major trends.`;
-        mani = await maniAttune(q, "jung", "arcanum-trend");
-      }
-      // Fold each distinct spread's authored detail into the trend synthesis.
-      const spreadTypes = [...new Set((readings || []).map((r: any) => r?.type).filter(Boolean))];
-      const details: string[] = [];
-      const spreadNames: Record<string, string> = {};
-      for (const t of spreadTypes) {
-        const sd = await getSpreadDescription(t as string);
-        if (sd?.name) spreadNames[t as string] = sd.name;
-        if (sd?.description) details.push(`${sd.name || t}: ${sd.description}`);
-      }
-      const { system, user } = buildTrendPrompt(readings, astro, mani, details.join("\n\n"), spreadNames);
-      const { text } = await interpret(system, user, wantReasoning);
-      res.json({ result: text });
-    } catch (err: any) {
-      console.error("[AI Server Error] Trend Insight:", err);
-      res.status(500).json({ error: err.message });
+  aiRoute("/api/ai/oracle-insight", "Oracle Insight", async (body) => {
+    const { reading } = body;
+    const wantReasoning = body.extraReasoning === true;
+    // The Oracle reads the card reads. Only the seven-card atomic spread keeps its transit source,
+    // and that source is the sky at the reading's own moment, not today's.
+    const sky = oracleSky(reading);
+    if (sky.kind === "undated") console.warn(`[oracle] atomic reading ${reading?.id ?? "?"} has no usable date: ${JSON.stringify(reading?.date)}`);
+    const astro = sky.kind === "at" ? await getAstroContext(undefined, undefined, sky.at)
+      : sky.kind === "undated" ? sky.note : "";
+    let mani = "";
+    if (maniReady()) {
+      const q = `Whole-reading Oracle synthesis. Question: ${reading?.question || "(none)"}. `
+        + `Cards: ${(reading?.drawnCards || []).map((c: any) => c?.card?.name).filter(Boolean).join(", ")}.`;
+      mani = await maniAttune(q, "jung", `arcanum-oracle-${reading?.id || "r"}`);
     }
+    const spreadDef = reading?.type ? await getSpreadDescription(reading.type) : null;
+    // Canonical decan-derived meanings for each distinct drawn card (graph Archetype composition).
+    const cardMeanings: Record<string, string> = {};
+    const names = [...new Set((reading?.drawnCards || []).map((c: any) => c?.card?.name).filter(Boolean))];
+    for (const n of names) {
+      const gm = await getCardMeaning(n as string);
+      if (gm?.meaning) cardMeanings[n as string] = gm.meaning;
+    }
+    const { system, user } = buildOraclePrompt(reading, astro, mani, spreadDef?.description || "", cardMeanings);
+    const { text } = await interpret(system, user, wantReasoning);
+    return { result: text };
+  });
+
+  aiRoute("/api/ai/trend-insight", "Trend Insight", async (body) => {
+    const { readings } = body;
+    const wantReasoning = body.extraReasoning === true;
+    const astro = await getAstroContext();
+    let mani = "";
+    if (maniReady()) {
+      const q = `Cross-reading trend synthesis over ${(readings || []).length} readings; `
+        + `identify overarching themes and major trends.`;
+      mani = await maniAttune(q, "jung", "arcanum-trend");
+    }
+    // Fold each distinct spread's authored detail into the trend synthesis.
+    const spreadTypes = [...new Set((readings || []).map((r: any) => r?.type).filter(Boolean))];
+    const details: string[] = [];
+    const spreadNames: Record<string, string> = {};
+    for (const t of spreadTypes) {
+      const sd = await getSpreadDescription(t as string);
+      if (sd?.name) spreadNames[t as string] = sd.name;
+      if (sd?.description) details.push(`${sd.name || t}: ${sd.description}`);
+    }
+    const { system, user } = buildTrendPrompt(readings, astro, mani, details.join("\n\n"), spreadNames);
+    const { text } = await interpret(system, user, wantReasoning);
+    return { result: text };
   });
 
   // Canonical card meaning from the Esoteric Repository (:TarotCard.guidance_narrative).
