@@ -13,7 +13,7 @@ test("textOf joins only text blocks and trims", () => {
   assert.equal(out, "AB");
 });
 
-test("callFable sends a Fable request with refusal fallback, no thinking config", async () => {
+test("callFable sends a plain Fable request: no server-side fallback, no thinking config", async () => {
   let captured: any = null;
   _setClient({
     beta: { messages: { create: async (params: any) => {
@@ -25,8 +25,10 @@ test("callFable sends a Fable request with refusal fallback, no thinking config"
   const out = await callFable("sys", "usr");
   assert.equal(out, "ORACLE REPLY");
   assert.equal(captured.model, FABLE_MODEL);
-  assert.deepEqual(captured.fallbacks, [{ model: FALLBACK_MODEL }]);
-  assert.deepEqual(captured.betas, ["server-side-fallback-2026-06-01"]);
+  // Anthropic rejects a named fallback outside the requested model's permitted targets before
+  // generating anything, and Opus 5.5 is not one of Fable 5's. Naming it would 400 every request.
+  assert.equal(captured.fallbacks, undefined);
+  assert.equal(captured.betas, undefined);
   assert.equal(captured.system, "sys");
   assert.equal(captured.messages[0].role, "user");
   assert.equal(captured.messages[0].content, "usr");

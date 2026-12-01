@@ -77,11 +77,13 @@ export function refusalReason(resp: any): string {
 /**
  * One single-shot Claude Fable 5 completion. A refusal is retried once on FALLBACK_MODEL as
  * a request of its own; if that is refused too, this throws with the stated reason so callers
- * can degrade gracefully. The server-side fallback is still requested, but it is not relied
- * on: a refusal is an ordinary 200 reply, and behind a gateway (CLAUDE_VIA_LITELLM=1) the
- * `fallbacks` field never reaches Anthropic, so the refusal came back from Fable unhandled
- * (2026-12-01). Fable's thinking is always on and never configured here (an explicit
- * `thinking` config is rejected); depth is tuned with `output_config.effort`.
+ * can degrade gracefully. The retry is the only fallback, on both doors. Anthropic's
+ * server-side `fallbacks` is not used: behind a gateway (CLAUDE_VIA_LITELLM=1) the field never
+ * reaches Anthropic, and sent directly it is checked against the requested model's permitted
+ * targets before anything is generated. Opus 5.5 is not a permitted target of Fable 5, so
+ * naming it there would fail every request with a 400 (2026-12-01). Fable's thinking is always
+ * on and never configured here (an explicit `thinking` config is rejected); depth is tuned
+ * with `output_config.effort`.
  */
 export async function callFable(system: string, user: string): Promise<string> {
   const request = {
@@ -90,12 +92,7 @@ export async function callFable(system: string, user: string): Promise<string> {
     system,
     messages: [{ role: "user", content: user }],
   };
-  const resp: any = await client().beta.messages.create({
-    ...request,
-    model: FABLE_MODEL,
-    betas: ["server-side-fallback-2026-06-01"],
-    fallbacks: [{ model: FALLBACK_MODEL }],
-  } as any);
+  const resp: any = await client().beta.messages.create({ ...request, model: FABLE_MODEL } as any);
   if (resp.stop_reason !== "refusal") return textOf(resp.content);
 
   console.warn(`[llm] ${FABLE_MODEL} declined (${refusalReason(resp) || "no reason given"}); retrying on ${FALLBACK_MODEL}`);
