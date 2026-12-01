@@ -2,7 +2,7 @@
 // calls through an injected runner (e.g. the reporeason MCP). Shares the
 // Anthropic client with server/llm.ts. On a Fable refusal it throws so the
 // caller can degrade to a single-shot completion.
-import { client, FABLE_MODEL, MAX_TOKENS, EFFORT, textOf } from "./llm.ts";
+import { client, FABLE_MODEL, MAX_TOKENS, EFFORT, textOf, refusalReason } from "./llm.ts";
 
 export interface AnthropicTool { name: string; description: string; input_schema: any; }
 export interface ToolRunner {
@@ -31,6 +31,17 @@ export interface ReadGate {
   required: { name: string; args: any };
 }
 
+/**
+ * The error a refused turn throws, carrying the reason the API gave when it gave one. Its
+ * caller (`interpret` in server.ts) logs it and makes a single-shot completion instead, so this
+ * reason reaches the service log, not the dashboard. The loop itself does not try the fallback
+ * model: the single-shot path does.
+ */
+function declined(resp: any): Error {
+  const reason = refusalReason(resp);
+  return new Error(`Claude declined during reasoning${reason ? `: ${reason}` : ""}`);
+}
+
 export const GATE_NUDGE =
   "Make at least one reasoning tool call now, before writing the interpretation.";
 
@@ -54,7 +65,7 @@ export async function runGatedAgent(
     system,
     messages,
   } as any);
-  if (read.stop_reason === "refusal") throw new Error("Claude declined during reasoning");
+  if (read.stop_reason === "refusal") throw declined(read);
   messages.push({ role: "assistant", content: read.content });
   messages.push({ role: "user", content: gate.remainder });
   return reasonLoop(system, messages, tools, runner, maxIters, maxToolCalls, gate.required);
@@ -84,7 +95,7 @@ async function reasonLoop(
       messages,
       tools: tools.length ? tools : undefined,
     } as any);
-    if (resp.stop_reason === "refusal") throw new Error("Claude declined during reasoning");
+    if (resp.stop_reason === "refusal") throw declined(resp);
 
     // Echo the assistant turn back verbatim (thinking/tool_use blocks intact).
     messages.push({ role: "assistant", content: resp.content });
