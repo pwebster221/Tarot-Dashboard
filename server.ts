@@ -151,7 +151,7 @@ async function startServer() {
 
   // Public auth routes + health (registered BEFORE the /api guard so they bypass it).
   registerAuthRoutes(app);
-  app.get("/api/health", (req, res) => res.json({ status: "ok" }));
+  app.get("/api/health", (req, res) => res.json({ status: "ok", canonVersion: DOSSIER_VERSION }));
 
   // Everything else under /api requires a valid Authentik session.
   app.use("/api", requireAuth);
@@ -349,6 +349,7 @@ async function startServer() {
       result,
       summary,
       meta: {
+        canonVersion: DOSSIER_VERSION,
         spreadType: reading?.type || null,
         spreadDetailApplied,
         spreadSkill: resolved.spreadSkill?.id || null,
@@ -403,6 +404,7 @@ async function startServer() {
     return {
       result: text,
       meta: {
+        canonVersion: DOSSIER_VERSION,
         spreadType: reading?.type || null,
         spreadDetailApplied,
         spreadSkill: resolved.spreadSkill?.id || null,
@@ -453,6 +455,7 @@ async function startServer() {
     return {
       result: text,
       meta: {
+        canonVersion: DOSSIER_VERSION,
         spreadTypes,
         spreadDetailApplied: details.length > 0,
         spreadSkill: resolved.spreadSkill?.id || null,

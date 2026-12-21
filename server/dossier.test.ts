@@ -124,7 +124,9 @@ test("Aces carry the three phases of their own suit and nine decans over cardina
 });
 
 test("no dossier contains retired ESO-369 Court Walk terms or superseded mythic names", () => {
-  const RETIRED = /\b(Birther|Reaper|healing herbs|raw ore|poisoned chalice|Crone of|Mother of earth|crown of bones|father's bones|Ishtar|Midas|Charon|Lugh|Brighid|Arthur|Ophelia|Persephone|Pandora|Jack of the Lanterns)\b/i;
+  const retired = JSON.parse(fs.readFileSync(new URL("./retired-terms.json", import.meta.url), "utf8")) as { terms: string[] };
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const RETIRED = new RegExp(`\\b(${retired.terms.map(esc).join("|")})\\b`, "i");
   for (const name of deck) {
     assert.doesNotMatch(renderDossier(buildDossier(name)!), RETIRED, `retired term leaked in ${name}`);
   }
