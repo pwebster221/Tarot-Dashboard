@@ -26,6 +26,7 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard, wide 
   const [staleInsights, setStaleInsights] = useState<Record<string, boolean>>({});
   const [isEditingMeaning, setIsEditingMeaning] = useState(false);
   const [editedMeaning, setEditedMeaning] = useState('');
+  const [cardImgError, setCardImgError] = useState(false);
   const [customMeanings, setCustomMeanings] = useState<Record<string, string>>({});
   // Gates meaning edits until persisted annotations have loaded, so a save can't
   // overwrite the note with a stale-empty customMeanings map (data-loss guard).
@@ -225,6 +226,10 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard, wide 
   const allCardsInterpreted = reading.drawnCards.length > 0 && interpretedCount === reading.drawnCards.length;
   const proseSize = wide ? 'prose-base' : 'prose-sm';
 
+  useEffect(() => {
+    setCardImgError(false);
+  }, [selectedCard?.card.id]);
+
   return (
     <section className="flex w-full bg-black/40 border-l border-white/10 flex-col h-full overflow-y-auto">
       <div className={wide ? 'p-8 pb-10 max-w-3xl mx-auto w-full' : 'p-6 lg:p-8 pb-8 w-full'}>
@@ -242,13 +247,24 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard, wide 
             <div className="text-center mb-8">
               <div className="relative inline-block">
                 <div className="w-40 h-64 bg-[#0D0D12] border-2 border-[#DEB564]/50 rounded-xl mx-auto shadow-[0_0_40px_rgba(212,175,55,0.15)] overflow-hidden relative group">
-                  <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-transparent z-10"></div>
-                  <div className="p-4 text-center absolute bottom-4 w-full z-20">
-                     <p className="text-amber-200 font-serif text-xl tracking-widest uppercase">{selectedCard.card.name}</p>
-                     <p className="text-[10px] text-[#DEB564]/60 uppercase tracking-widest mt-1">{selectedCard.card.arcana} {selectedCard.card.numeral}</p>
-                  </div>
-                  <div className="w-full h-full opacity-30 flex items-center justify-center">
-                    <Sun className="w-24 h-24 text-[#DEB564]" strokeWidth={1} />
+                  {!cardImgError ? (
+                    <img
+                      src={`/cards/${selectedCard.card.id}.png`}
+                      alt={selectedCard.card.name}
+                      onError={() => setCardImgError(true)}
+                      className={`absolute inset-0 w-full h-full object-cover z-0 ${selectedCard.isReversed ? 'rotate-180' : ''}`}
+                    />
+                  ) : (
+                    <div className="w-full h-full opacity-30 flex items-center justify-center">
+                      <Sun className="w-24 h-24 text-[#DEB564]" strokeWidth={1} />
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent z-10 pointer-events-none"></div>
+                  <div className="p-3 text-center absolute bottom-2 w-full z-20 pointer-events-none">
+                     <p className="text-amber-200 font-serif text-sm tracking-widest uppercase leading-tight">{selectedCard.card.name}</p>
+                     <p className="text-[10px] text-[#DEB564]/80 uppercase tracking-widest mt-0.5">
+                       {selectedCard.card.arcana} {selectedCard.card.numeral}{selectedCard.isReversed ? ' · Reversed' : ''}
+                     </p>
                   </div>
                 </div>
               </div>

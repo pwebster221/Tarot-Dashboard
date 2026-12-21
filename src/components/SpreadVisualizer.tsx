@@ -143,7 +143,7 @@ const CardVisual: React.FC<{
           src={`/cards/${card.id}.png`} 
           alt={card.name}
           onError={() => setImgError(true)}
-          className="absolute inset-0 w-full h-full object-cover z-0"
+          className={`absolute inset-0 w-full h-full object-cover z-0 ${drawnCard.isReversed ? 'rotate-180' : ''}`}
         />
       )}
       
