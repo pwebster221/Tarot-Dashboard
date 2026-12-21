@@ -100,10 +100,13 @@ const MINOR_CHARGE =
   "belong to the Majestic: assign none here.";
 
 const MAJESTIC_CHARGE =
-  "This is a Majestic: a person on the wheel, not a place. Speak from the role and its " +
-  "voice, and let the cognition say how this person meets the question. The stack is cited, " +
-  "never derived from the decans. The decans are stations in this person's story, Operator, " +
-  "Substance and Result. Where an Ace has two forms, read the one the question calls for.";
+  "This is a Majestic: a person or elemental phase on the wheel, not a place. Speak from the role and its " +
+  "voice, and let the cognition say how this card meets the question. The stack is cited, " +
+  "never derived from the decans. The decans are stations in this card's story, Operator, " +
+  "Substance and Result. Each suit keeps strictly to its own members across its 270° manifest arc " +
+  "(Cardinal rise with the Queen, Fixed center with the Page and Knight, Mutable close with the King) " +
+  "and its 90° season below the horizon. Do not invoke retired cross-suit crowning, kinship, or " +
+  "Ace Birther/Reaper exchange.";
 
 const MAJOR_CHARGE =
   "This is a Major: a station, a committee of decans. The response is their common thread: " +

@@ -10,7 +10,7 @@ import {
 } from "./dossierStructure.ts";
 
 /** Bump when a dossier's content or order changes: it keys the interpretation cache. */
-export const DOSSIER_VERSION = "2026-11-10";
+export const DOSSIER_VERSION = "2026-12-21";
 
 export type Arcana = "Minor" | "Majestic" | "Major";
 export interface DossierSection { rank: number; title: string; source: string; lines: string[] }
@@ -38,12 +38,19 @@ function data(): DossierData {
   return _data ||= JSON.parse(fs.readFileSync(new URL("./dossierData.json", import.meta.url), "utf8"));
 }
 
-const SUIT_ORDER = ["Wands", "Chalices", "Swords", "Pentacles"];           // tarot order, ESO-369
 const SUIT_ELEMENT: Record<string, string> = { Wands: "fire", Chalices: "water", Swords: "air", Pentacles: "earth" };
-const suitAt = (suit: string, step: number) => SUIT_ORDER[(SUIT_ORDER.indexOf(suit) + step + 4) % 4];
 const seasonWhere = (key: "queen" | "father" | "children" | "scout", suit: string) =>
   SEASONS.find((s) => s[key] === suit)!;
 const decanWithPip = (d: number) => `${decanName(d)} (${pipName(d)})`;
+
+/** Four-Stories Court Wheel (Canon Ledger 2026-11-28, updated 2026-12-17; supersedes ESO-369).
+ *  Each suit keeps strictly to its own members: 270° manifest above, 90° outside of time below. */
+const SUIT_STORY: Record<string, { quarter: string; center: string; close: string; below: string; fixedSign: string }> = {
+  Wands:     { quarter: "Ostara",    center: "the Lion's Gate (15° Leo)", close: "Midwinter", below: "Capricorn to Pisces",   fixedSign: "Leo" },
+  Chalices:  { quarter: "Midsummer", center: "Samhain",                   close: "Ostara",    below: "Aries to Gemini",       fixedSign: "Scorpio" },
+  Swords:    { quarter: "Mabon",     center: "Candlemas",                 close: "Midsummer", below: "Cancer to Virgo",       fixedSign: "Aquarius" },
+  Pentacles: { quarter: "Midwinter", center: "Beltane",                   close: "Mabon",     below: "Libra to Sagittarius",  fixedSign: "Taurus" },
+};
 
 /** Paul's own readings of the pips under a seat (ESO-360, the Pip Overlay evidence). */
 const SEAT_READINGS: Record<string, string> = {
@@ -55,21 +62,8 @@ const SEAT_READINGS: Record<string, string> = {
   "King of Wands": "the 8 of Wands, who must fly to the Queen",
 };
 
-/** The Majestic Symphony (ESO-369 §9a): twelve parts, one per sign from Pisces. */
-const SYMPHONY: Record<string, string> = {
-  "King of Chalices": "Part 1, Pisces: transmutes the Ace of Swords to the Queen of Swords. Charon.",
-  "Queen of Wands": "Part 2, Aries: redeems the King of Chalices with the Ace of Wands. The Phoenix.",
-  "Knight of Pentacles": "Part 3, Taurus: chases the Page of Pentacles to the Ace of Pentacles. Persephone.",
-  "King of Swords": "Part 4, Gemini: transmutes the Ace of Pentacles to the Queen of Pentacles. Midas.",
-  "Queen of Chalices": "Part 5, Cancer: forgives the King of Swords with the Ace of Chalices. The Grail.",
-  "Knight of Wands": "Part 6, Leo: accompanies the Page of Wands to the Ace of Wands. Ishtar.",
-  "King of Pentacles": "Part 7, Virgo: transmutes the Ace of Wands to the Queen of Wands. Ishtar's Husband.",
-  "Queen of Swords": "Part 8, Libra: sacrifices the King of Pentacles with the Ace of Swords. The Athame.",
-  "Knight of Chalices": "Part 9, Scorpio: drags the Page of Chalices to the Ace of Chalices. Ophelia.",
-  "King of Wands": "Part 10, Sagittarius: transmutes the Ace of Chalices to the Queen of Chalices. Jack of the Lanterns.",
-  "Queen of Pentacles": "Part 11, Capricorn: tempts the King of Wands with the Ace of Pentacles. The Apple.",
-  "Knight of Swords": "Part 12, Aquarius: bears the Page of Swords to the Ace of Swords. Pandora.",
-};
+/** Superseded ESO-369 Majestic Symphony (Charon, Midas, Ishtar, etc.) retired 2026-11-28 / 2026-12-17.
+ *  Do not re-add cross-suit crowning, Ace Birther/Reaper exchange, or retired mythic court names. */
 
 /** Layer two (Codex, The Atomic Structure): whom a Major is a perspective on, and how. */
 const MUTUAL = [["The Chariot", "Strength"], ["The Emperor", "Death"], ["The Devil", "The Star"],
@@ -152,34 +146,42 @@ function minor(card: string, d: number, rising: RisingPoint | undefined, text: D
 }
 
 function wheelRole(rank: string, suit: string, card: string): string[] {
+  const story = SUIT_STORY[suit];
+  const element = SUIT_ELEMENT[suit];
+  const ownSuit = `Each suit interacts only with its own members (${suit} keeps strictly to ${suit}; no cross-suit crowning, kinship, or Ace exchange).`;
   if (rank === "Queen") {
-    const own = seasonWhere("queen", suit);
-    return [`Opens ${own.name} at ${own.quarter}, the mother, cardinal ${SUIT_ELEMENT[suit]}.`,
-      `Bears the Page and Knight of ${own.children}, her predecessor sister's soul children, and spends the Ace of ${suit} as Birther.`,
-      `Her seat passes by grief to the Queen of ${suitAt(suit, 1)}.`];
+    return [
+      `90° Cardinal rise of ${suit} (${element}): brings ${suit} forth from the underworld at ${story.quarter}.`,
+      `Births the Page of ${suit} and uses the ${suit} Cardinal beginning Ace to usher the suit up into the manifest arc.`,
+      ownSuit,
+    ];
   }
   if (rank === "Knight") {
-    const own = seasonWhere("children", suit);
-    return [`Born at ${own.quarter} of the Queen of ${own.queen}, standing in ${own.fixedSign}.`,
-      `Kinged at ${own.cross} into the King of ${suitAt(suit, -1)}, crowned in his father's bones.`];
+    return [
+      `90° Fixed center of ${suit} (${element}): holds the sustained center at ${story.center} (${story.fixedSign}) with the Page of ${suit} and the burning point of the Fixed Ace of ${suit}.`,
+      `Stands in the suit's own story; later releases the suit forward toward the King of ${suit}'s mutable close at ${story.close}.`,
+      ownSuit,
+    ];
   }
   if (rank === "King") {
-    const kinged = seasonWhere("children", suitAt(suit, 1));
-    const fathers = seasonWhere("father", suit);
-    return [`Kinged at ${kinged.cross} from the Knight of ${kinged.children}; the mutable road is his, scouting ${kinged.name}.`,
-      `Takes up the Ace of ${kinged.children} as Reaper, only her, and bears his sister to her mother.`,
-      `Fathers at ${fathers.quarter} and dies at ${fathers.cross}, at his son's crowning.`];
+    return [
+      `90° Mutable close of ${suit} (${element}): guides ${suit} into the underworld at ${story.close} using the Mutable Ace of ${suit} aspect to hold the passage open.`,
+      `The suit then stands outside of time (${story.below}) until the Queen of ${suit} brings it forth again at ${story.quarter}.`,
+      ownSuit,
+    ];
   }
   if (rank === "Page") {
-    const own = seasonWhere("children", suit);
-    return [`Maiden: born at ${own.quarter} of the Queen of ${own.queen}, throned in ${own.fixedSign}.`,
-      `Crone: sacrificed at ${own.cross} into the Ace of ${suit} as Reaper.`,
-      `Mother: the Ace of ${suitAt(suit, 2)} as Birther; reborn as the Page of ${suitAt(suit, 1)}.`];
+    return [
+      `Seasonal Throne of ${suit} (${element}): seated at the Fixed center of ${suit}'s 270° manifest arc at ${story.center} (${story.fixedSign}).`,
+      `Brought forth by the Queen of ${suit} at ${story.quarter}, holds court with the Knight and Fixed Ace of ${suit} at ${story.center}, and walks to ${story.close} where the King of ${suit} holds open the underworld passage (${story.below}).`,
+      ownSuit,
+    ];
   }
-  const reaper = seasonWhere("children", suit);
-  const birther = seasonWhere("queen", suit);
-  return [`${card} is whole as an object in the Minor and split as a function here.`,
-    `Reaper: taken up at ${reaper.cross} by the King of ${suitAt(suit, -1)}. Birther: spent at ${birther.quarter} in the Queen of ${suit}'s hands.`];
+  return [
+    `${card} carries the three phases of ${suit} (${element}) itself — Cardinal beginning with the Queen at ${story.quarter}, Fixed sustained burning point with the Page and Knight at ${story.center}, and Mutable close with the King at ${story.close}.`,
+    `After ${story.close}, ${card} departs below the horizon alongside the Page and court for the 90° season (${story.below}) until ${story.quarter}.`,
+    ownSuit,
+  ];
 }
 
 function committee(signs: number[]): string[] {
@@ -188,7 +190,6 @@ function committee(signs: number[]): string[] {
 
 function majestic(card: string, rank: string, suit: string, graph: GraphCard, text: DossierText): Dossier {
   const seat = SENIOR_COURTS.indexOf(card);
-  const voices = data().voices.filter((v) => v.card === card);
   const family = SENIOR_COURTS.filter((c) => c !== card && c.endsWith(`of ${suit}`));
   const seasonal = seat >= 0 ? SENIOR_COURTS.filter((c, i) => i !== seat && seasonOf(seatDecans(i)[1]) === seasonOf(seatDecans(seat)[1])) : [];
   const decans = seat >= 0
@@ -196,10 +197,8 @@ function majestic(card: string, rank: string, suit: string, graph: GraphCard, te
     : committee(rank === "Ace" ? aceSigns(suit) : pageSigns(suit));
   const peers = seat >= 0 ? courtRelations(seat) : [];
   const sections: DossierSection[] = [
-    { rank: 1, title: "Wheel role", source: "ESO-369, the Court Wheel; first-person voices from the graph", lines: [
+    { rank: 1, title: "Wheel role", source: "Canon Ledger: Court Wheel — Four Stories (2026-11-28, updated 2026-12-17)", lines: [
       ...wheelRole(rank, suit, card),
-      ...(SYMPHONY[card] ? [`Symphony. ${SYMPHONY[card]}`] : []),
-      ...voices.map((v) => `Voice (${v.name}): ${v.text}`),
     ] },
     { rank: 2, title: "Cognition", source: "Repository graph, cited, never derived from the span", lines: [
       `${graph.mbti}: ${graph.stack.join(" ")}.`,
