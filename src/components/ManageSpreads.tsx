@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Lock, Plus, Save, Loader2 } from 'lucide-react';
 import { fetchSpreads, updateSpread, createSpread, SpreadRow } from '../lib/spreads';
+import { fetchSkills, SkillSummary } from '../lib/ai';
 
 interface Props {
   open: boolean;
@@ -11,6 +12,7 @@ interface FormState {
   spreadType: string;   // '' when editing an existing spread (identity comes from selected)
   name: string;
   description: string;
+  skillId: string;
   positionNames: string[];
   locked: boolean;
   isNew: boolean;
@@ -20,6 +22,7 @@ const NEW_ID = '__new__';
 
 export function ManageSpreads({ open, onClose }: Props) {
   const [spreads, setSpreads] = useState<SpreadRow[]>([]);
+  const [spreadSkills, setSpreadSkills] = useState<SkillSummary[]>([]);
   const [selected, setSelected] = useState<string | null>(null); // spreadType | NEW_ID
   const [form, setForm] = useState<FormState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -38,7 +41,11 @@ export function ManageSpreads({ open, onClose }: Props) {
   };
 
   useEffect(() => {
-    if (open) { setError(null); setSelected(null); setForm(null); void load(); }
+    if (open) {
+      setError(null); setSelected(null); setForm(null);
+      void load();
+      void fetchSkills('spread').then(setSpreadSkills).catch(() => {});
+    }
   }, [open]);
 
   const selectSpread = (s: SpreadRow) => {
@@ -48,6 +55,7 @@ export function ManageSpreads({ open, onClose }: Props) {
       : Array.from({ length: s.positionCount }, (_, i) => `Position ${i + 1}`);
     setForm({
       spreadType: '', name: s.name || '', description: s.description || '',
+      skillId: s.skillId || '',
       positionNames: names, locked: s.locked, isNew: false,
     });
   };
@@ -55,7 +63,7 @@ export function ManageSpreads({ open, onClose }: Props) {
   const startNew = () => {
     setError(null);
     setSelected(NEW_ID);
-    setForm({ spreadType: '', name: '', description: '', positionNames: ['Position 1'], locked: false, isNew: true });
+    setForm({ spreadType: '', name: '', description: '', skillId: '', positionNames: ['Position 1'], locked: false, isNew: true });
   };
 
   const setCardCount = (n: number) => {
@@ -75,12 +83,14 @@ export function ManageSpreads({ open, onClose }: Props) {
           spreadType: form.name, // server slugifies
           name: form.name.trim(),
           description: form.description,
+          skillId: form.skillId || null,
           positionNames: form.positionNames,
         });
       } else if (selected) {
         await updateSpread(selected, {
           name: form.name.trim(),
           description: form.description,
+          skillId: form.skillId || null,
           positionNames: form.locked ? undefined : form.positionNames,
         });
       }
@@ -164,6 +174,20 @@ export function ManageSpreads({ open, onClose }: Props) {
                         className="w-full bg-black/40 border border-white/20 rounded-md p-2 text-sm text-[#FFFAE3]/90 focus:outline-none focus:border-[#DEB564]/50 disabled:opacity-40 disabled:cursor-not-allowed" />
                     ))}
                   </div>
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase tracking-widest text-[#DEB564]/80 mb-1">Spread Skill</label>
+                  <select
+                    value={form.skillId}
+                    onChange={(e) => setForm({ ...form, skillId: e.target.value })}
+                    className="w-full bg-black/40 border border-white/20 rounded-md p-2 text-sm text-[#FFFAE3]/90 focus:outline-none focus:border-[#DEB564]/50"
+                  >
+                    <option value="">None (auto-match by spread type)</option>
+                    {spreadSkills.map((sk) => (
+                      <option key={sk.id} value={sk.id}>{sk.name} ({sk.id})</option>
+                    ))}
+                  </select>
+                  <p className="text-[10px] text-[#FFFAE3]/40 mt-1">Binds a specific interpretation skill to this spread in Neo4j.</p>
                 </div>
                 <div>
                   <label className="block text-[10px] uppercase tracking-widest text-[#DEB564]/80 mb-1">Description (Spread Detail)</label>

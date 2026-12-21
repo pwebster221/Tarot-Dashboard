@@ -70,19 +70,19 @@ export const GET_SPREADS_CYPHER = `
   WITH sp, count(r) AS readingCount
   RETURN sp.spread_type AS spreadType, sp.name AS name, sp.short_name AS shortName,
          sp.position_count AS positionCount, sp.position_names AS positionNames,
-         sp.description AS description, readingCount
+         sp.description AS description, sp.skill_id AS skillId, readingCount
   ORDER BY sp.position_count, sp.name
 `;
 
 export const GET_SPREAD_DESCRIPTION_CYPHER = `
   MATCH (sp:Spread {spread_type: $spreadType})
-  RETURN sp.name AS name, sp.description AS description LIMIT 1
+  RETURN sp.name AS name, sp.description AS description, sp.skill_id AS skillId LIMIT 1
 `;
 
-// name + description are always editable; structure only when unlocked.
+// name + description + skill_id are always editable; structure only when unlocked.
 export const UPDATE_SPREAD_META_CYPHER = `
   MATCH (sp:Spread {spread_type: $spreadType})
-  SET sp.name = $name, sp.description = $description, sp.updated_at = datetime()
+  SET sp.name = $name, sp.description = $description, sp.skill_id = $skillId, sp.updated_at = datetime()
 `;
 
 export const UPDATE_SPREAD_STRUCTURE_CYPHER = `
@@ -95,7 +95,7 @@ export const CREATE_SPREAD_CYPHER = `
   MERGE (sp:Spread {spread_type: $spreadType})
   ON CREATE SET sp.name = $name, sp.short_name = $name,
     sp.position_count = $positionCount, sp.position_names = $positionNames,
-    sp.description = $description, sp.form_slots_json = $formSlotsJson,
+    sp.description = $description, sp.skill_id = $skillId, sp.form_slots_json = $formSlotsJson,
     sp.interpretation_keys = $interpretationKeys, sp.created_at = datetime()
   RETURN sp.created_at IS NOT NULL AS created
 `;
@@ -313,6 +313,7 @@ export interface SpreadRow {
   positionCount: number;
   positionNames: string[];
   description: string | null;
+  skillId: string | null;
   readingCount: number;
   locked: boolean; // structure (positionCount/positionNames) is fixed once readings exist
 }
@@ -320,6 +321,7 @@ export interface SpreadRow {
 export interface SpreadUpdate {
   name: string;
   description: string;
+  skillId?: string | null;
   positionCount?: number;
   positionNames?: string[];
 }
@@ -347,6 +349,7 @@ export async function getSpreads(): Promise<SpreadRow[]> {
           ? rawNames.filter((n): n is string => typeof n === "string")
           : [],
         description: (r.get("description") as string | null) ?? null,
+        skillId: (r.get("skillId") as string | null) ?? null,
         readingCount,
         locked: readingCount > 0,
       };
@@ -356,10 +359,10 @@ export async function getSpreads(): Promise<SpreadRow[]> {
   }
 }
 
-/** Spread name + description for a spread_type (for Oracle/Trend prompt injection). */
+/** Spread name + description + skillId for a spread_type (for Oracle/Trend prompt injection). */
 export async function getSpreadDescription(
   spreadType: string,
-): Promise<{ name: string | null; description: string | null } | null> {
+): Promise<{ name: string | null; description: string | null; skillId: string | null } | null> {
   if (!spreadType) return null;
   const session = getDriver().session();
   try {
@@ -369,13 +372,14 @@ export async function getSpreadDescription(
     return {
       name: (r.get("name") as string | null) ?? null,
       description: (r.get("description") as string | null) ?? null,
+      skillId: (r.get("skillId") as string | null) ?? null,
     };
   } finally {
     await session.close();
   }
 }
 
-/** Update a spread. name+description always; structure only when `applyStructure`
+/** Update a spread. name+description+skillId always; structure only when `applyStructure`
  *  (the caller must first verify the spread is unlocked). Returns false if not found. */
 export async function updateSpread(
   spreadType: string,
@@ -388,6 +392,7 @@ export async function updateSpread(
       spreadType,
       name: u.name,
       description: u.description,
+      skillId: u.skillId && u.skillId.trim() ? u.skillId.trim() : null,
     });
     if (applyStructure && u.positionCount != null && u.positionNames != null) {
       await session.run(UPDATE_SPREAD_STRUCTURE_CYPHER, {
@@ -414,6 +419,7 @@ export async function createSpread(
       spreadType,
       name: u.name,
       description: u.description,
+      skillId: u.skillId && u.skillId.trim() ? u.skillId.trim() : null,
       positionCount: neo4j.int(u.positionCount),
       positionNames: u.positionNames,
       formSlotsJson: formSlotsFromNames(u.positionNames),

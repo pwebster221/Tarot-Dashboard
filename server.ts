@@ -12,7 +12,7 @@ import { enforceChartGate, flagChartBodies, occupantsOf, renderCompany, rewriteR
 import { buildDeepPrompt, buildOraclePrompt, buildTrendPrompt, buildSummaryPrompt, oracleSky } from "./server/prompts.ts";
 import { buildDossier, DOSSIER_VERSION } from "./server/dossier.ts";
 import { getPersonaForCard } from "./server/persona.ts";
-import { listSkills, resolveSkills, type SkillKind } from "./server/skills.ts";
+import { listSkills, resolveSkills, getSkillById, type SkillKind } from "./server/skills.ts";
 import { runGroundedAgent, type ReadGate } from "./server/agent.ts";
 import {
   ALLOWED_REASON_TOOLS, GATED_REASONING_NOTE, REASONING_HINT, ensureReporeason, initReporeason, reporeasonReady,
@@ -263,9 +263,11 @@ async function startServer() {
     if (card) card.specificMeaning = clampStr(card.specificMeaning, 1000);
     const safeGraph = clampStr(graphContext, 4000);
 
+    const spreadDef = reading?.type ? await getSpreadDescription(reading.type) : null;
+    const spreadDetailApplied = Boolean(spreadDef?.description && spreadDef.description.trim());
     const resolved = resolveSkills({
       spreadType: reading?.type,
-      spreadSkillId: body?.spreadSkill,
+      spreadSkillId: body?.spreadSkill || spreadDef?.skillId || null,
       frameworks: body?.frameworks,
     });
 
@@ -284,7 +286,6 @@ async function startServer() {
     let reasoned = false;
     let model = "cached";
     let fallbackUsed = false;
-    let spreadDetailApplied = false;
     let maniProfile: string | null = null;
     let personaApplied = false;
 
@@ -304,9 +305,6 @@ async function startServer() {
       }
       // Canonical decan-derived meaning from the graph (Archetype composition).
       const gm = await getCardMeaning(cardName);
-      // Optional spread description folded into deep interpretation too.
-      const spreadDef = reading?.type ? await getSpreadDescription(reading.type) : null;
-      spreadDetailApplied = Boolean(spreadDef?.description && spreadDef.description.trim());
       // The card's Persona skill (Major/Majestic/Minor) is injected into the
       // system prompt so the model interprets AS that card.
       const persona = getPersonaForCard(cardName);
@@ -387,7 +385,7 @@ async function startServer() {
     const spreadDetailApplied = Boolean(spreadDef?.description && spreadDef.description.trim());
     const resolved = resolveSkills({
       spreadType: reading?.type,
-      spreadSkillId: body?.spreadSkill,
+      spreadSkillId: body?.spreadSkill || spreadDef?.skillId || null,
       frameworks: body?.frameworks,
     });
     // Canonical decan-derived meanings for each distinct drawn card (graph Archetype composition).
@@ -434,14 +432,17 @@ async function startServer() {
     const spreadTypes = [...new Set((readings || []).map((r: any) => r?.type).filter(Boolean))] as string[];
     const details: string[] = [];
     const spreadNames: Record<string, string> = {};
+    const spreadSkillIds: Record<string, string> = {};
     for (const t of spreadTypes) {
       const sd = await getSpreadDescription(t);
       if (sd?.name) spreadNames[t] = sd.name;
+      if (sd?.skillId) spreadSkillIds[t] = sd.skillId;
       if (sd?.description) details.push(`${sd.name || t}: ${sd.description}`);
     }
+    const singleType = spreadTypes.length === 1 ? spreadTypes[0] : null;
     const resolved = resolveSkills({
-      spreadType: spreadTypes.length === 1 ? spreadTypes[0] : null,
-      spreadSkillId: body?.spreadSkill,
+      spreadType: singleType,
+      spreadSkillId: body?.spreadSkill || (singleType ? spreadSkillIds[singleType] : null) || null,
       frameworks: body?.frameworks,
     });
     const { system, user } = buildTrendPrompt(
@@ -496,6 +497,11 @@ async function startServer() {
       const spreadType = clampStr(req.params.spreadType, 120);
       const name = clampStr(req.body?.name, 200);
       const description = clampStr(req.body?.description, 8000);
+      const rawSkillId = clampStr(req.body?.skillId, 120).trim();
+      if (rawSkillId && !getSkillById(rawSkillId)) {
+        return res.status(400).json({ error: `unknown skillId: ${rawSkillId}` });
+      }
+      const skillId = rawSkillId || null;
       const existing = (await getSpreads()).find((s) => s.spreadType === spreadType);
       if (!existing) return res.status(404).json({ error: "spread not found" });
       // Structure (position count/names) is locked once readings exist.
@@ -507,7 +513,7 @@ async function startServer() {
         positionCount = positionNames.length;
         applyStructure = true;
       }
-      await updateSpread(spreadType, { name, description, positionCount, positionNames }, applyStructure);
+      await updateSpread(spreadType, { name, description, skillId, positionCount, positionNames }, applyStructure);
       res.json({ ok: true, locked: existing.locked });
     } catch (err: any) {
       console.error("[Spreads] update error:", err);
@@ -525,7 +531,12 @@ async function startServer() {
         ? (req.body.positionNames as unknown[]).map((n) => clampStr(n, 200)).slice(0, 32)
         : [];
       const description = clampStr(req.body?.description, 8000);
-      const created = await createSpread(slug, { name, description, positionCount: positionNames.length, positionNames });
+      const rawSkillId = clampStr(req.body?.skillId, 120).trim();
+      if (rawSkillId && !getSkillById(rawSkillId)) {
+        return res.status(400).json({ error: `unknown skillId: ${rawSkillId}` });
+      }
+      const skillId = rawSkillId || null;
+      const created = await createSpread(slug, { name, description, skillId, positionCount: positionNames.length, positionNames });
       if (!created) return res.status(409).json({ error: "spread already exists" });
       res.json({ ok: true, spreadType: slug });
     } catch (err: any) {

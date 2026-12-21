@@ -2,20 +2,25 @@ import React, { useState, useEffect } from 'react';
 import { Check, Sun, ArrowLeft, Sparkles, Loader2, Edit2, Save, Bookmark } from 'lucide-react';
 import { DrawnCard, Reading } from '../types';
 import Markdown from 'react-markdown';
-import { generateDeepInterpretation, generateOracleInsight, fetchCardMeaning } from '../lib/ai';
+import { generateDeepInterpretation, generateOracleInsight, fetchCardMeaning, InterpretationMeta } from '../lib/ai';
 import { insightError, isInsightError } from '../lib/insightError';
 import { useExtraReasoning } from '../lib/useExtraReasoning';
+import { useFrameworks } from '../lib/useFrameworks';
 import { ExtraReasoningToggle } from './ExtraReasoningToggle';
+import { FrameworkSelector } from './FrameworkSelector';
+import { InterpretationMetaBadges } from './InterpretationMetaBadges';
 
 interface ReadingDetailPaneProps {
   reading: Reading | null;
   selectedCard: DrawnCard | null;
   onDeselectCard?: () => void;
+  wide?: boolean;
 }
 
-export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: ReadingDetailPaneProps) {
+export function ReadingDetailPane({ reading, selectedCard, onDeselectCard, wide = false }: ReadingDetailPaneProps) {
   const [isGenerating, setIsGenerating] = useState(false);
   const [insightCache, setInsightCache] = useState<Record<string, string>>({}); // newly generated
+  const [metaCache, setMetaCache] = useState<Record<string, InterpretationMeta | undefined>>({});
   const [savedInsights, setSavedInsights] = useState<Record<string, string>>({}); // API-backed saved insights keyed by cardId
   // Saved insights the webhook marked stale (e.g. an Oracle whose reading's cards were edited since). Keyed like savedInsights.
   const [staleInsights, setStaleInsights] = useState<Record<string, boolean>>({});
@@ -33,6 +38,8 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
   const [summaryCache, setSummaryCache] = useState<Record<string, string>>({});
   // Shared "Extra reasoning" preference (default on) — governs deep + oracle.
   const [extraReasoning, toggleExtraReasoning] = useExtraReasoning();
+  const [frameworks, toggleFramework, clearFrameworks] = useFrameworks();
+  const fwKey = frameworks.length ? frameworks.slice().sort().join(',') : 'none';
 
   // Fetch annotations (note + saved insights) whenever the displayed reading changes.
   useEffect(() => {
@@ -150,9 +157,9 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
 
   const handleGenerateInterpretation = async () => {
     if (!selectedCard) return;
-    // Fresh-insight cache is keyed by reasoning mode so toggling regenerates
-    // instead of returning the other mode's cached result.
-    const cacheKey = `card-${selectedCard.card.id}-${selectedCard.position.name}-${extraReasoning ? 'r' : 's'}`;
+    // Fresh-insight cache is keyed by reasoning mode + frameworks so toggling regenerates
+    // instead of returning another configuration's cached result.
+    const cacheKey = `card-${selectedCard.card.id}-${selectedCard.position.name}-${extraReasoning ? 'r' : 's'}-${fwKey}`;
     // Already generated for this mode. A failure is not a result: it can be run again.
     if (insightCache[cacheKey] && !isInsightError(insightCache[cacheKey])) return;
 
@@ -163,8 +170,9 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
       const resolvedMeaning =
         customMeanings[`${reading.id}_${selectedCard.position.id}`] ?? selectedCard.specificMeaning ?? '';
       const cardForAI = { ...selectedCard, specificMeaning: resolvedMeaning };
-      const { result, summary } = await generateDeepInterpretation(cardForAI, reading, extraReasoning);
+      const { result, summary, meta } = await generateDeepInterpretation(cardForAI, reading, extraReasoning, { frameworks });
       setInsightCache(prev => ({ ...prev, [cacheKey]: result }));
+      setMetaCache(prev => ({ ...prev, [cacheKey]: meta }));
       // Store the independent summary (mode-independent key, matches saved-insight key).
       const sk = `card-${selectedCard.card.id}-${selectedCard.position.name}`;
       if (summary) setSummaryCache(prev => ({ ...prev, [sk]: summary }));
@@ -177,7 +185,7 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
   };
 
   const handleGenerateOracleInsight = async () => {
-    const cacheKey = `oracle-${reading.id}-${extraReasoning ? 'r' : 's'}`;
+    const cacheKey = `oracle-${reading.id}-${extraReasoning ? 'r' : 's'}-${fwKey}`;
     if (insightCache[cacheKey] && !isInsightError(insightCache[cacheKey])) return;
     if (!allCardsInterpreted) return; // gated: interpret every card first
 
@@ -192,8 +200,9 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
           summary: summaryCache[`card-${dc.card.id}-${dc.position.name}`] || '',
         })),
       };
-      const insight = await generateOracleInsight(readingWithSummaries, extraReasoning);
-      setInsightCache(prev => ({ ...prev, [cacheKey]: insight }));
+      const { result, meta } = await generateOracleInsight(readingWithSummaries, extraReasoning, { frameworks });
+      setInsightCache(prev => ({ ...prev, [cacheKey]: result }));
+      setMetaCache(prev => ({ ...prev, [cacheKey]: meta }));
     } catch (err: any) {
       console.error(err);
       setInsightCache(prev => ({ ...prev, [cacheKey]: insightError(err) }));
@@ -202,18 +211,23 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
     }
   };
 
-  const currentDetailInsight = selectedCard ? insightCache[`card-${selectedCard.card.id}-${selectedCard.position.name}-${extraReasoning ? 'r' : 's'}`] : null;
-  const currentOracleInsight = !selectedCard ? insightCache[`oracle-${reading.id}-${extraReasoning ? 'r' : 's'}`] : null;
+  const currentDetailKey = selectedCard ? `card-${selectedCard.card.id}-${selectedCard.position.name}-${extraReasoning ? 'r' : 's'}-${fwKey}` : '';
+  const currentOracleKey = `oracle-${reading.id}-${extraReasoning ? 'r' : 's'}-${fwKey}`;
+  const currentDetailInsight = selectedCard ? insightCache[currentDetailKey] : null;
+  const currentDetailMeta = selectedCard ? metaCache[currentDetailKey] : undefined;
+  const currentOracleInsight = !selectedCard ? insightCache[currentOracleKey] : null;
+  const currentOracleMeta = !selectedCard ? metaCache[currentOracleKey] : undefined;
 
   // Oracle gate: every drawn card must have a completed interpretation (summary)
   // before the whole-spread synthesis can run.
   const cardSummaryKey = (dc: DrawnCard) => `card-${dc.card.id}-${dc.position.name}`;
   const interpretedCount = reading.drawnCards.filter(dc => !!summaryCache[cardSummaryKey(dc)]).length;
   const allCardsInterpreted = reading.drawnCards.length > 0 && interpretedCount === reading.drawnCards.length;
+  const proseSize = wide ? 'prose-base' : 'prose-sm';
 
   return (
-    <section className="hidden lg:flex w-[450px] bg-black/40 border-l border-white/10 flex-col h-full overflow-y-auto">
-      <div className="p-8 pb-4">
+    <section className="flex w-full bg-black/40 border-l border-white/10 flex-col h-full overflow-y-auto">
+      <div className={wide ? 'p-8 pb-10 max-w-3xl mx-auto w-full' : 'p-6 lg:p-8 pb-8 w-full'}>
         {selectedCard ? (
           <>
             {onDeselectCard && (
@@ -332,7 +346,7 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
                               <Bookmark className="w-4 h-4 fill-emerald-500/20" />
                             </button>
                           </div>
-                          <div className="prose prose-invert prose-sm prose-p:leading-relaxed max-w-none text-emerald-100/80">
+                          <div className={`prose prose-invert ${proseSize} prose-p:leading-relaxed max-w-none text-emerald-100/80`}>
                              <Markdown>{saved}</Markdown>
                           </div>
                         </div>
@@ -346,12 +360,19 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
                               <Bookmark className="w-4 h-4 opacity-50 hover:opacity-100" />
                             </button>
                           </div>
-                          <div className="prose prose-invert prose-sm prose-p:leading-relaxed max-w-none text-[#FFFAE3]/90">
+                          <div className={`prose prose-invert ${proseSize} prose-p:leading-relaxed max-w-none text-[#FFFAE3]/90`}>
                              <Markdown>{current}</Markdown>
                           </div>
+                          <InterpretationMetaBadges meta={currentDetailMeta} />
                         </div>
                       )}
                       
+                      <FrameworkSelector
+                        selected={frameworks}
+                        onToggle={toggleFramework}
+                        onClear={clearFrameworks}
+                        spreadType={reading.type}
+                      />
                       <ExtraReasoningToggle checked={extraReasoning} onToggle={toggleExtraReasoning} />
 
                       <button
@@ -482,7 +503,7 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
                                 <Bookmark className="w-4 h-4 fill-emerald-500/20" />
                               </button>
                             </div>
-                            <div className="prose prose-invert prose-sm prose-p:leading-relaxed max-w-none text-emerald-100/80">
+                            <div className={`prose prose-invert ${proseSize} prose-p:leading-relaxed max-w-none text-emerald-100/80`}>
                                <Markdown>{saved}</Markdown>
                             </div>
                           </div>
@@ -496,12 +517,19 @@ export function ReadingDetailPane({ reading, selectedCard, onDeselectCard }: Rea
                                 <Bookmark className="w-4 h-4 opacity-50 hover:opacity-100" />
                               </button>
                             </div>
-                            <div className="prose prose-invert prose-sm prose-p:leading-relaxed max-w-none text-[#FFFAE3]/90">
+                            <div className={`prose prose-invert ${proseSize} prose-p:leading-relaxed max-w-none text-[#FFFAE3]/90`}>
                                <Markdown>{current}</Markdown>
                             </div>
+                            <InterpretationMetaBadges meta={currentOracleMeta} />
                           </div>
                         )}
                         
+                        <FrameworkSelector
+                          selected={frameworks}
+                          onToggle={toggleFramework}
+                          onClear={clearFrameworks}
+                          spreadType={reading.type}
+                        />
                         <ExtraReasoningToggle checked={extraReasoning} onToggle={toggleExtraReasoning} />
 
                         {!allCardsInterpreted && (

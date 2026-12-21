@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CheckCircle2, Search, SlidersHorizontal, ArrowLeft, SortDesc, SortAsc, Loader2, User as UserIcon, LogOut, Table, LayoutList, UploadCloud, LayoutGrid } from 'lucide-react';
+import { CheckCircle2, Search, SlidersHorizontal, ArrowLeft, SortDesc, SortAsc, Loader2, User as UserIcon, LogOut, Table, LayoutList, UploadCloud, LayoutGrid, Columns2, BookOpen, Maximize2 } from 'lucide-react';
 import { useState, useMemo, useEffect } from 'react';
 import { SpreadVisualizer } from './components/SpreadVisualizer';
 import { ReadingDetailPane } from './components/ReadingDetailPane';
@@ -32,6 +32,45 @@ export default function App() {
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
   const [viewMode, setViewMode] = useState<'cards' | 'spreadsheet' | 'upload'>('cards');
   const [manageSpreadsOpen, setManageSpreadsOpen] = useState(false);
+  const [readingLayout, setReadingLayout] = useState<'split' | 'reader' | 'spread'>(() => {
+    try {
+      const v = localStorage.getItem('arcanum:readingLayout');
+      if (v === 'split' || v === 'reader' || v === 'spread') return v;
+    } catch { /* ignore */ }
+    return 'split';
+  });
+  const [detailPanePct, setDetailPanePct] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem('arcanum:detailPanePct'));
+      if (Number.isFinite(n) && n >= 28 && n <= 78) return n;
+    } catch { /* ignore */ }
+    return 52;
+  });
+
+  const updateReadingLayout = (mode: 'split' | 'reader' | 'spread') => {
+    setReadingLayout(mode);
+    try { localStorage.setItem('arcanum:readingLayout', mode); } catch { /* ignore */ }
+  };
+
+  const startSplitResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const container = e.currentTarget.parentElement;
+    if (!container) return;
+    const onMove = (ev: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((rect.right - ev.clientX) / rect.width) * 100;
+      const clamped = Math.max(28, Math.min(78, pct));
+      setDetailPanePct(clamped);
+      try { localStorage.setItem('arcanum:detailPanePct', String(Math.round(clamped))); } catch { /* ignore */ }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   useEffect(() => {
     if (!currentUser) return;
@@ -221,8 +260,9 @@ export default function App() {
 
       {/* Main Layout */}
       <main className="flex-1 flex relative z-10 overflow-hidden">
-        {/* Sidebar Filters */}
-        <aside className="w-64 border-r border-white/5 p-6 space-y-8 flex flex-col h-full overflow-y-auto">
+        {/* Sidebar Filters (hidden while viewing a reading so the reading gets full width) */}
+        {!(selectedReading && viewMode === 'cards') && (
+        <aside className="w-64 border-r border-white/5 p-6 space-y-8 flex flex-col h-full overflow-y-auto shrink-0">
           <section>
             <div className="flex items-center justify-between mb-4">
                <h3 className="text-[10px] uppercase tracking-widest text-[#DEB564]/80">Timeframe</h3>
@@ -269,6 +309,7 @@ export default function App() {
             </div>
           </section>
         </aside>
+        )}
 
         {/* Dynamic Center Area */}
         {loading ? (
@@ -279,22 +320,132 @@ export default function App() {
             </div>
           </section>
         ) : selectedReading && viewMode === 'cards' ? (
-          <section className="flex-1 flex flex-col relative overflow-hidden">
-             <div className="absolute top-6 left-6 z-20">
-               <button onClick={handleBackToList} className="flex items-center gap-2 text-[#FFFAE3]/60 hover:text-[#FFFAE3] transition-colors">
+          <section className="flex-1 flex flex-col relative overflow-hidden min-w-0">
+            {/* Compact Reading Toolbar */}
+            <div className="h-12 px-4 sm:px-6 border-b border-white/10 bg-black/50 backdrop-blur-md flex items-center justify-between gap-4 shrink-0 z-20">
+              <div className="flex items-center gap-3 min-w-0">
+                <button onClick={handleBackToList} className="flex items-center gap-1.5 text-[#FFFAE3]/70 hover:text-[#DEB564] transition-colors shrink-0">
                   <ArrowLeft className="w-4 h-4" />
-                  <span className="text-sm font-medium">Back to Logs</span>
-               </button>
-             </div>
-             <div className="flex-1 overflow-auto relative">
-                <SpreadVisualizer 
-                   readingId={selectedReading.id}
-                   drawnCards={selectedReading.drawnCards}
-                   selectedCardId={selectedCardId}
-                   onCardClick={handleCardClick}
-                   spreadType={selectedReading.type}
+                  <span className="text-xs font-medium">Back to Logs</span>
+                </button>
+                <span className="text-white/20 hidden sm:inline">|</span>
+                <span className="text-xs text-[#DEB564]/90 font-serif truncate hidden sm:inline">{selectedReading.type}</span>
+                <span className="text-[11px] text-[#FFFAE3]/45 shrink-0 hidden md:inline">{selectedReading.date}</span>
+              </div>
+              <div className="flex items-center gap-1 bg-white/5 border border-white/10 rounded-lg p-0.5 shrink-0">
+                <button
+                  onClick={() => updateReadingLayout('split')}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] transition-colors ${readingLayout === 'split' ? 'bg-[#DEB564]/20 text-amber-200' : 'text-[#FFFAE3]/55 hover:text-[#FFFAE3]'}`}
+                  title="Split view (drag divider to resize)"
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Split</span>
+                </button>
+                <button
+                  onClick={() => updateReadingLayout('reader')}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] transition-colors ${readingLayout === 'reader' ? 'bg-[#DEB564]/20 text-amber-200' : 'text-[#FFFAE3]/55 hover:text-[#FFFAE3]'}`}
+                  title="Reader mode (compact card strip + full-width text)"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Reader</span>
+                </button>
+                <button
+                  onClick={() => updateReadingLayout('spread')}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] transition-colors ${readingLayout === 'spread' ? 'bg-[#DEB564]/20 text-amber-200' : 'text-[#FFFAE3]/55 hover:text-[#FFFAE3]'}`}
+                  title="Full-width spread canvas"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Spread</span>
+                </button>
+              </div>
+            </div>
+
+            {readingLayout === 'reader' ? (
+              <div className="flex-1 flex flex-col overflow-hidden min-h-0">
+                {/* Compact horizontal card strip */}
+                <div className="border-b border-white/10 bg-[#0b0b11]/80 px-4 py-2.5 flex items-center gap-2 overflow-x-auto shrink-0">
+                  <button
+                    onClick={() => setSelectedCardId(null)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs shrink-0 transition-colors ${
+                      !selectedCardId
+                        ? 'bg-[#DEB564]/20 border-[#DEB564]/60 text-amber-200'
+                        : 'bg-white/5 border-white/10 text-[#FFFAE3]/70 hover:border-[#DEB564]/40'
+                    }`}
+                  >
+                    Overview / Oracle
+                  </button>
+                  {selectedReading.drawnCards.map((dc) => {
+                    const active = selectedCardId === dc.card.id;
+                    return (
+                      <button
+                        key={`${dc.card.id}-${dc.position.name}`}
+                        onClick={() => handleCardClick(dc)}
+                        className={`px-3 py-1.5 rounded-lg border text-left shrink-0 transition-colors ${
+                          active
+                            ? 'bg-[#2a0d4e]/80 border-[#DEB564]/60 text-amber-200'
+                            : 'bg-white/5 border-white/10 text-[#FFFAE3]/75 hover:border-[#DEB564]/40'
+                        }`}
+                      >
+                        <div className="text-[10px] uppercase tracking-wider text-[#DEB564]/70">{dc.position.name}</div>
+                        <div className="text-xs font-medium whitespace-nowrap">
+                          {dc.card.name}{dc.isReversed ? ' (R)' : ''}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex-1 overflow-hidden min-h-0">
+                  <ReadingDetailPane
+                    reading={selectedReading}
+                    selectedCard={selectedCard}
+                    onDeselectCard={() => setSelectedCardId(null)}
+                    wide
+                  />
+                </div>
+              </div>
+            ) : readingLayout === 'spread' ? (
+              <div className="flex-1 overflow-auto relative">
+                <SpreadVisualizer
+                  readingId={selectedReading.id}
+                  drawnCards={selectedReading.drawnCards}
+                  selectedCardId={selectedCardId}
+                  onCardClick={(dc) => { handleCardClick(dc); updateReadingLayout('split'); }}
+                  spreadType={selectedReading.type}
                 />
-             </div>
+              </div>
+            ) : (
+              <div className="flex-1 flex overflow-hidden min-h-0">
+                <div className="flex-1 overflow-auto relative min-w-0">
+                  <SpreadVisualizer
+                    readingId={selectedReading.id}
+                    drawnCards={selectedReading.drawnCards}
+                    selectedCardId={selectedCardId}
+                    onCardClick={handleCardClick}
+                    spreadType={selectedReading.type}
+                  />
+                </div>
+                <div
+                  onMouseDown={startSplitResize}
+                  role="separator"
+                  aria-orientation="vertical"
+                  title="Drag to resize reading pane"
+                  className="hidden md:flex w-1.5 cursor-col-resize bg-white/5 hover:bg-[#DEB564]/50 transition-colors items-center justify-center shrink-0"
+                >
+                  <div className="w-px h-10 bg-white/25" />
+                </div>
+                <div
+                  className="h-full overflow-hidden shrink-0 min-w-[320px] max-w-full"
+                  style={{ width: `${detailPanePct}%` }}
+                >
+                  <ReadingDetailPane
+                    reading={selectedReading}
+                    selectedCard={selectedCard}
+                    onDeselectCard={() => setSelectedCardId(null)}
+                    wide={detailPanePct >= 55}
+                  />
+                </div>
+              </div>
+            )}
           </section>
         ) : viewMode === 'upload' ? (
           <section className="flex-1 flex flex-col relative overflow-hidden bg-black/40 items-center justify-center p-8">
@@ -389,12 +540,7 @@ export default function App() {
           </section>
         )}
 
-        {/* Reading Drill-down Detail Pane */}
-        <ReadingDetailPane
-          reading={selectedReading}
-          selectedCard={selectedCard}
-          onDeselectCard={() => setSelectedCardId(null)}
-        />
+        {/* Reading Drill-down Detail Pane (shown inline in Split/Reader modes when a reading is open) */}
       </main>
 
       <ManageSpreads open={manageSpreadsOpen} onClose={() => setManageSpreadsOpen(false)} />
