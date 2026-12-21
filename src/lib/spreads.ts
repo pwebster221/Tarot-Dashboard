@@ -6,6 +6,7 @@ export interface SpreadRow {
   positionCount: number;
   positionNames: string[];
   description: string | null;
+  skillId: string | null;
   readingCount: number;
   locked: boolean; // structure (# cards / position names) fixed once readings exist
 }
@@ -24,7 +25,7 @@ async function errorOf(res: Response): Promise<string> {
 
 export async function updateSpread(
   spreadType: string,
-  body: { name: string; description: string; positionNames?: string[] },
+  body: { name: string; description: string; skillId?: string | null; positionNames?: string[] },
 ): Promise<{ locked: boolean }> {
   const res = await fetch(`/api/spreads/${encodeURIComponent(spreadType)}`, {
     method: 'PUT',
@@ -40,6 +41,7 @@ export async function createSpread(body: {
   spreadType: string;
   name: string;
   description: string;
+  skillId?: string | null;
   positionNames: string[];
 }): Promise<void> {
   const res = await fetch('/api/spreads', {

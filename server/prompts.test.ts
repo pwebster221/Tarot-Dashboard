@@ -41,6 +41,31 @@ test("buildOraclePrompt and buildTrendPrompt inject the Spread Detail when provi
   assert.match(buildTrendPrompt([reading], ASTRO, "", "TREND-SPREAD-DETAIL").user, /TREND-SPREAD-DETAIL/);
 });
 
+test("all three prompt builders inject spreadSkill and framework skills additively into system", () => {
+  const skills = {
+    spreadSkill: { id: "atomic-tarot-reading", kind: "spread" as const, name: "Atomic Tarot", content: "SPREAD-SKILL-BODY" },
+    frameworks: [{ id: "esoteric-synthesis", kind: "framework" as const, name: "Esoteric Synthesis", content: "FRAMEWORK-BODY" }],
+    spreadDetail: "DEEP-SPREAD-DETAIL",
+  };
+  const dossier = buildDossier("The Tower");
+  const deep = buildDeepPrompt(drawn("The Tower"), reading, dossier, { persona: "PERSONA-BODY" }, {}, skills);
+  assert.match(deep.system, /This is a Major/);
+  assert.match(deep.system, /SPREAD-SKILL-BODY/);
+  assert.match(deep.system, /FRAMEWORK-BODY/);
+  assert.match(deep.system, /PERSONA-BODY/);
+  assert.match(deep.user, /DEEP-SPREAD-DETAIL/);
+
+  const oracle = buildOraclePrompt(reading, ASTRO, "", "", {}, skills);
+  assert.match(oracle.system, /Tarot Oracle/);
+  assert.match(oracle.system, /SPREAD-SKILL-BODY/);
+  assert.match(oracle.system, /FRAMEWORK-BODY/);
+
+  const trend = buildTrendPrompt([reading], ASTRO, "", "", {}, skills);
+  assert.match(trend.system, /Tarot Oracle/);
+  assert.match(trend.system, /SPREAD-SKILL-BODY/);
+  assert.match(trend.system, /FRAMEWORK-BODY/);
+});
+
 const drawn = (name: string, extra: any = {}) => ({
   position: { name: "Heart", description: "the emotional core" },
   card: { name, generalMeaning: "OLD-MEANING" }, isReversed: false, specificMeaning: "", ...extra,

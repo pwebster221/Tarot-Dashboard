@@ -6,12 +6,13 @@ import fs from "fs";
 import { fileURLToPath } from "url";
 import { createHash } from "node:crypto";
 import multer from "multer";
-import { callFable } from "./server/llm.ts";
+import { callFable, callFableWithMeta } from "./server/llm.ts";
 import { getAstroContext, getChartOverlay, getRisingPoint } from "./server/astroContext.ts";
 import { enforceChartGate, flagChartBodies, occupantsOf, renderCompany, rewriteRequest } from "./server/chartGate.ts";
 import { buildDeepPrompt, buildOraclePrompt, buildTrendPrompt, buildSummaryPrompt, oracleSky } from "./server/prompts.ts";
 import { buildDossier, DOSSIER_VERSION } from "./server/dossier.ts";
 import { getPersonaForCard } from "./server/persona.ts";
+import { listSkills, resolveSkills, getSkillById, type SkillKind } from "./server/skills.ts";
 import { runGroundedAgent, type ReadGate } from "./server/agent.ts";
 import {
   ALLOWED_REASON_TOOLS, GATED_REASONING_NOTE, REASONING_HINT, ensureReporeason, initReporeason, reporeasonReady,
@@ -41,19 +42,20 @@ function clampStr(v: unknown, max = 2000): string {
  */
 async function interpret(
   system: string, user: string, wantReasoning: boolean, gate?: ReadGate,
-): Promise<{ text: string; reasoned: boolean }> {
+): Promise<{ text: string; reasoned: boolean; model: string; fallbackUsed: boolean }> {
   if (wantReasoning) await ensureReporeason();
   if (wantReasoning && process.env.ENABLE_REPOREASON === "true" && reporeasonReady()) {
     try {
       const tools = reporeasonTools().filter((t) => ALLOWED_REASON_TOOLS.has(t.name));
       const hint = gate ? REASONING_HINT + GATED_REASONING_NOTE : REASONING_HINT;
       const { text, grounded } = await runGroundedAgent(system + hint, user, tools, reporeasonRunner(), undefined, undefined, gate);
-      return { text, reasoned: grounded };
+      return { text, reasoned: grounded, model: "claude-fable-5", fallbackUsed: false };
     } catch (err) {
       console.error("[AI] reporeason agent failed; falling back to single-shot:", err);
     }
   }
-  return { text: await callFable(system, user), reasoned: false };
+  const out = await callFableWithMeta(system, user);
+  return { text: out.text, reasoned: false, model: out.model, fallbackUsed: out.fallbackUsed };
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -149,7 +151,7 @@ async function startServer() {
 
   // Public auth routes + health (registered BEFORE the /api guard so they bypass it).
   registerAuthRoutes(app);
-  app.get("/api/health", (req, res) => res.json({ status: "ok" }));
+  app.get("/api/health", (req, res) => res.json({ status: "ok", canonVersion: DOSSIER_VERSION }));
 
   // Everything else under /api requires a valid Authentik session.
   app.use("/api", requireAuth);
@@ -232,6 +234,13 @@ async function startServer() {
     }
   });
 
+  // Skill discovery — lists vendored spread-specific & interpretive framework skills.
+  app.get("/api/skills", (req, res) => {
+    const rawKind = clampStr(req.query.kind, 20).toLowerCase();
+    const kind: SkillKind | undefined = rawKind === "spread" || rawKind === "framework" ? rawKind : undefined;
+    res.json({ skills: listSkills(kind) });
+  });
+
   // AI Generation endpoints: answered in place, or as a job the dashboard polls (server/aiRoutes.ts).
   const aiJobs = new JobStore();
   const aiRoute = (route: string, label: string, work: (body: any) => Promise<object>) =>
@@ -254,38 +263,70 @@ async function startServer() {
     if (card) card.specificMeaning = clampStr(card.specificMeaning, 1000);
     const safeGraph = clampStr(graphContext, 4000);
 
-    // Reasoning vs single-shot produce different results — key the cache on the mode too.
+    const spreadDef = reading?.type ? await getSpreadDescription(reading.type) : null;
+    const spreadDetailApplied = Boolean(spreadDef?.description && spreadDef.description.trim());
+    const resolved = resolveSkills({
+      spreadType: reading?.type,
+      spreadSkillId: body?.spreadSkill || spreadDef?.skillId || null,
+      frameworks: body?.frameworks,
+    });
+
+    // Reasoning vs single-shot and skill selection produce different results — key the cache on them.
     const promptHash = createHash("sha256")
-      .update(JSON.stringify({ card, reading, graphContext: safeGraph, wantReasoning, dossier: DOSSIER_VERSION }))
+      .update(JSON.stringify({
+        card, reading, graphContext: safeGraph, wantReasoning, dossier: DOSSIER_VERSION,
+        spreadSkill: resolved.spreadSkill?.id || null,
+        frameworks: resolved.frameworks.map((f) => f.id),
+      }))
       .digest("hex").slice(0, 32);
     const cacheKey = `${promptHash}-${today}`;
 
     let result: string;
+    let cacheHit = false;
+    let reasoned = false;
+    let model = "cached";
+    let fallbackUsed = false;
+    let maniProfile: string | null = null;
+    let personaApplied = false;
+
     if (_cardInsightCache.has(cacheKey)) {
       result = _cardInsightCache.get(cacheKey)!;
+      cacheHit = true;
     } else {
       // Mani attune enrichment (best-effort; "" when disabled/unreachable).
       let mani = "";
       if (maniReady()) {
+        maniProfile = profileForCard(card);
         const q = `${card?.card?.name} (${card?.isReversed ? "Reversed" : "Upright"}) in the `
           + `"${card?.position?.name}" position. Question: ${reading?.question || "(none)"}. `
           + `Specific meaning in spread: ${card?.specificMeaning || "(none)"}.`;
         const convId = `arcanum-${reading?.id || "r"}-${card?.position?.id || card?.card?.id || cardName || "c"}`;
-        mani = await maniAttune(q, profileForCard(card), convId);
+        mani = await maniAttune(q, maniProfile, convId);
       }
       // Canonical decan-derived meaning from the graph (Archetype composition).
       const gm = await getCardMeaning(cardName);
       // The card's Persona skill (Major/Majestic/Minor) is injected into the
       // system prompt so the model interprets AS that card.
       const persona = getPersonaForCard(cardName);
+      personaApplied = Boolean(persona && persona.trim());
       // The dossier is the reading's material; the chart reaches a card only through it.
       const text = { composition: gm?.meaning, correspondences: safeGraph, traditional: card?.card?.generalMeaning };
       const dossier = buildDossier(cardName, (await getRisingPoint()) ?? undefined, text);
       const overlay = await getChartOverlay();
       const company = occupantsOf(cardName, overlay);
-      const { system, user, gate } = buildDeepPrompt(card, reading, dossier, { mani, persona, company: renderCompany(company) }, text);
+      const { system, user, gate } = buildDeepPrompt(
+        card, reading, dossier, { mani, persona, company: renderCompany(company) }, text,
+        {
+          spreadSkill: resolved.spreadSkill,
+          frameworks: resolved.frameworks,
+          spreadDetail: spreadDef?.description || "",
+        },
+      );
       const required = { name: "reason_explore", args: { symbol: cardName } };
       const r = await interpret(system, user, wantReasoning, gate && { ...gate, required });
+      reasoned = r.reasoned;
+      model = r.model;
+      fallbackUsed = r.fallbackUsed;
       const checked = await enforceChartGate(
         r.text,
         (t) => flagChartBodies(t, overlay, company),
@@ -304,7 +345,24 @@ async function startServer() {
     } catch (err) {
       console.error("[AI] summary generation failed (non-fatal):", err);
     }
-    return { result, summary };
+    return {
+      result,
+      summary,
+      meta: {
+        canonVersion: DOSSIER_VERSION,
+        spreadType: reading?.type || null,
+        spreadDetailApplied,
+        spreadSkill: resolved.spreadSkill?.id || null,
+        frameworksApplied: resolved.frameworks.map((f) => f.id),
+        unknownFrameworks: resolved.unknownFrameworks,
+        maniProfile,
+        personaApplied,
+        reasoned,
+        model,
+        fallbackUsed,
+        cacheHit,
+      },
+    };
   });
 
   aiRoute("/api/ai/oracle-insight", "Oracle Insight", async (body) => {
@@ -317,12 +375,20 @@ async function startServer() {
     const astro = sky.kind === "at" ? await getAstroContext(undefined, undefined, sky.at)
       : sky.kind === "undated" ? sky.note : "";
     let mani = "";
+    let maniProfile: string | null = null;
     if (maniReady()) {
+      maniProfile = "jung";
       const q = `Whole-reading Oracle synthesis. Question: ${reading?.question || "(none)"}. `
         + `Cards: ${(reading?.drawnCards || []).map((c: any) => c?.card?.name).filter(Boolean).join(", ")}.`;
-      mani = await maniAttune(q, "jung", `arcanum-oracle-${reading?.id || "r"}`);
+      mani = await maniAttune(q, maniProfile, `arcanum-oracle-${reading?.id || "r"}`);
     }
     const spreadDef = reading?.type ? await getSpreadDescription(reading.type) : null;
+    const spreadDetailApplied = Boolean(spreadDef?.description && spreadDef.description.trim());
+    const resolved = resolveSkills({
+      spreadType: reading?.type,
+      spreadSkillId: body?.spreadSkill || spreadDef?.skillId || null,
+      frameworks: body?.frameworks,
+    });
     // Canonical decan-derived meanings for each distinct drawn card (graph Archetype composition).
     const cardMeanings: Record<string, string> = {};
     const names = [...new Set((reading?.drawnCards || []).map((c: any) => c?.card?.name).filter(Boolean))];
@@ -330,9 +396,26 @@ async function startServer() {
       const gm = await getCardMeaning(n as string);
       if (gm?.meaning) cardMeanings[n as string] = gm.meaning;
     }
-    const { system, user } = buildOraclePrompt(reading, astro, mani, spreadDef?.description || "", cardMeanings);
-    const { text } = await interpret(system, user, wantReasoning);
-    return { result: text };
+    const { system, user } = buildOraclePrompt(
+      reading, astro, mani, spreadDef?.description || "", cardMeanings,
+      { spreadSkill: resolved.spreadSkill, frameworks: resolved.frameworks },
+    );
+    const { text, reasoned, model, fallbackUsed } = await interpret(system, user, wantReasoning);
+    return {
+      result: text,
+      meta: {
+        canonVersion: DOSSIER_VERSION,
+        spreadType: reading?.type || null,
+        spreadDetailApplied,
+        spreadSkill: resolved.spreadSkill?.id || null,
+        frameworksApplied: resolved.frameworks.map((f) => f.id),
+        unknownFrameworks: resolved.unknownFrameworks,
+        maniProfile,
+        reasoned,
+        model,
+        fallbackUsed,
+      },
+    };
   });
 
   aiRoute("/api/ai/trend-insight", "Trend Insight", async (body) => {
@@ -340,23 +423,50 @@ async function startServer() {
     const wantReasoning = body.extraReasoning === true;
     const astro = await getAstroContext();
     let mani = "";
+    let maniProfile: string | null = null;
     if (maniReady()) {
+      maniProfile = "jung";
       const q = `Cross-reading trend synthesis over ${(readings || []).length} readings; `
         + `identify overarching themes and major trends.`;
-      mani = await maniAttune(q, "jung", "arcanum-trend");
+      mani = await maniAttune(q, maniProfile, "arcanum-trend");
     }
     // Fold each distinct spread's authored detail into the trend synthesis.
-    const spreadTypes = [...new Set((readings || []).map((r: any) => r?.type).filter(Boolean))];
+    const spreadTypes = [...new Set((readings || []).map((r: any) => r?.type).filter(Boolean))] as string[];
     const details: string[] = [];
     const spreadNames: Record<string, string> = {};
+    const spreadSkillIds: Record<string, string> = {};
     for (const t of spreadTypes) {
-      const sd = await getSpreadDescription(t as string);
-      if (sd?.name) spreadNames[t as string] = sd.name;
+      const sd = await getSpreadDescription(t);
+      if (sd?.name) spreadNames[t] = sd.name;
+      if (sd?.skillId) spreadSkillIds[t] = sd.skillId;
       if (sd?.description) details.push(`${sd.name || t}: ${sd.description}`);
     }
-    const { system, user } = buildTrendPrompt(readings, astro, mani, details.join("\n\n"), spreadNames);
-    const { text } = await interpret(system, user, wantReasoning);
-    return { result: text };
+    const singleType = spreadTypes.length === 1 ? spreadTypes[0] : null;
+    const resolved = resolveSkills({
+      spreadType: singleType,
+      spreadSkillId: body?.spreadSkill || (singleType ? spreadSkillIds[singleType] : null) || null,
+      frameworks: body?.frameworks,
+    });
+    const { system, user } = buildTrendPrompt(
+      readings, astro, mani, details.join("\n\n"), spreadNames,
+      { spreadSkill: resolved.spreadSkill, frameworks: resolved.frameworks },
+    );
+    const { text, reasoned, model, fallbackUsed } = await interpret(system, user, wantReasoning);
+    return {
+      result: text,
+      meta: {
+        canonVersion: DOSSIER_VERSION,
+        spreadTypes,
+        spreadDetailApplied: details.length > 0,
+        spreadSkill: resolved.spreadSkill?.id || null,
+        frameworksApplied: resolved.frameworks.map((f) => f.id),
+        unknownFrameworks: resolved.unknownFrameworks,
+        maniProfile,
+        reasoned,
+        model,
+        fallbackUsed,
+      },
+    };
   });
 
   // Canonical card meaning from the Esoteric Repository (:TarotCard.guidance_narrative).
@@ -390,6 +500,11 @@ async function startServer() {
       const spreadType = clampStr(req.params.spreadType, 120);
       const name = clampStr(req.body?.name, 200);
       const description = clampStr(req.body?.description, 8000);
+      const rawSkillId = clampStr(req.body?.skillId, 120).trim();
+      if (rawSkillId && !getSkillById(rawSkillId)) {
+        return res.status(400).json({ error: `unknown skillId: ${rawSkillId}` });
+      }
+      const skillId = rawSkillId || null;
       const existing = (await getSpreads()).find((s) => s.spreadType === spreadType);
       if (!existing) return res.status(404).json({ error: "spread not found" });
       // Structure (position count/names) is locked once readings exist.
@@ -401,7 +516,7 @@ async function startServer() {
         positionCount = positionNames.length;
         applyStructure = true;
       }
-      await updateSpread(spreadType, { name, description, positionCount, positionNames }, applyStructure);
+      await updateSpread(spreadType, { name, description, skillId, positionCount, positionNames }, applyStructure);
       res.json({ ok: true, locked: existing.locked });
     } catch (err: any) {
       console.error("[Spreads] update error:", err);
@@ -419,7 +534,12 @@ async function startServer() {
         ? (req.body.positionNames as unknown[]).map((n) => clampStr(n, 200)).slice(0, 32)
         : [];
       const description = clampStr(req.body?.description, 8000);
-      const created = await createSpread(slug, { name, description, positionCount: positionNames.length, positionNames });
+      const rawSkillId = clampStr(req.body?.skillId, 120).trim();
+      if (rawSkillId && !getSkillById(rawSkillId)) {
+        return res.status(400).json({ error: `unknown skillId: ${rawSkillId}` });
+      }
+      const skillId = rawSkillId || null;
+      const created = await createSpread(slug, { name, description, skillId, positionCount: positionNames.length, positionNames });
       if (!created) return res.status(409).json({ error: "spread already exists" });
       res.json({ ok: true, spreadType: slug });
     } catch (err: any) {

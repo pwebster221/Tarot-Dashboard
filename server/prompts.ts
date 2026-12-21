@@ -1,6 +1,35 @@
 // server/prompts.ts — pure prompt builders. Each returns { system, user }.
 
 import { DOSSIER_VERSION, renderDossier, type Arcana, type Dossier, type DossierText } from "./dossier.ts";
+import type { LoadedSkill } from "./skills.ts";
+
+export interface PromptSkills {
+  spreadSkill?: LoadedSkill | null;
+  frameworks?: LoadedSkill[];
+  /** Optional spread detail for buildDeepPrompt (oracle/trend already take it directly). */
+  spreadDetail?: string;
+}
+
+/** Compose the system prompt with optional spread skill, framework skills, and card persona. */
+function buildSystem(base: string, skills?: PromptSkills, persona = ""): string {
+  const parts = [base];
+  if (skills?.spreadSkill?.content) {
+    parts.push(
+      `--- SPREAD INTERPRETATION SKILL (${skills.spreadSkill.name} / ${skills.spreadSkill.id}) ---\n${skills.spreadSkill.content.trim()}`,
+    );
+  }
+  for (const fw of skills?.frameworks || []) {
+    if (fw?.content) {
+      parts.push(
+        `--- INTERPRETIVE FRAMEWORK (${fw.name} / ${fw.id}) ---\n${fw.content.trim()}`,
+      );
+    }
+  }
+  if (persona && persona.trim()) {
+    parts.push(`--- PERSONA (embody this card while interpreting) ---\n${persona.trim()}`);
+  }
+  return parts.join("\n\n");
+}
 
 const ORACLE_SYSTEM =
   "You are an enlightened Tarot Oracle guiding the querent with deep " +
@@ -71,10 +100,13 @@ const MINOR_CHARGE =
   "belong to the Majestic: assign none here.";
 
 const MAJESTIC_CHARGE =
-  "This is a Majestic: a person on the wheel, not a place. Speak from the role and its " +
-  "voice, and let the cognition say how this person meets the question. The stack is cited, " +
-  "never derived from the decans. The decans are stations in this person's story, Operator, " +
-  "Substance and Result. Where an Ace has two forms, read the one the question calls for.";
+  "This is a Majestic: a person or elemental phase on the wheel, not a place. Speak from the role and its " +
+  "voice, and let the cognition say how this card meets the question. The stack is cited, " +
+  "never derived from the decans. The decans are stations in this card's story, Operator, " +
+  "Substance and Result. Each suit keeps strictly to its own members across its 270° manifest arc " +
+  "(Cardinal rise with the Queen, Fixed center with the Page and Knight, Mutable close with the King) " +
+  "and its 90° season below the horizon. Do not invoke retired cross-suit crowning, kinship, or " +
+  "Ace Birther/Reaper exchange.";
 
 const MAJOR_CHARGE =
   "This is a Major: a station, a committee of decans. The response is their common thread: " +
@@ -88,20 +120,18 @@ const GATE_RANK = 3;
 const CHARGES: Record<Arcana, string> = { Minor: MINOR_CHARGE, Majestic: MAJESTIC_CHARGE, Major: MAJOR_CHARGE };
 
 /** The shared frame. What differs by arcana is the charge and the dossier's ranks. */
-function arcanaPrompt(card: any, reading: any, dossier: Dossier, kit: CardKit, known = true): Prompt {
+function arcanaPrompt(card: any, reading: any, dossier: Dossier, kit: CardKit, known = true, skills?: PromptSkills): Prompt {
   const base = `${READER_SYSTEM}\n\n${CHARGES[dossier.arcana]}`;
-  const persona = kit.persona?.trim();
-  const system = persona
-    ? `${base}\n\n--- PERSONA (embody this card while interpreting) ---\n${persona}`
-    : base;
+  const system = buildSystem(base, skills, kit.persona || "");
   const specific = (card.specificMeaning || "").trim();
   const header = `
 Provide a "Deep Interpretation" for the following card drawn in a reading.
 
 **Querent:** ${reading.querent}
 **Question:** ${reading.question}
+**Spread Type:** ${reading.type || "N/A"}
 **Position in Spread:** ${card.position.name} - ${card.position.description}
-**Card:** ${known ? `${dossier.card} (${dossier.arcana})` : dossier.card}
+${spreadSection(skills?.spreadDetail || "")}**Card:** ${known ? `${dossier.card} (${dossier.arcana})` : dossier.card}
 **Orientation:** ${card.isReversed ? "Reversed" : "Upright"}
 ${specific ? `**Reader's note for this position:** ${specific}\n` : ""}`;
   const after = `${kit.company || ""}${maniSection(kit.mani || "")}`;
@@ -128,14 +158,16 @@ ${ask}`;
 
 /** Route a drawn card to its arcana's prompt. A name outside the 78 has no structure to read,
  *  so it gets the plain reader with only the text it arrived with. */
-export function buildDeepPrompt(card: any, reading: any, dossier: Dossier | null, kit: CardKit = {}, text: DossierText = {}): Prompt {
-  if (dossier) return arcanaPrompt(card, reading, dossier, kit);
+export function buildDeepPrompt(
+  card: any, reading: any, dossier: Dossier | null, kit: CardKit = {}, text: DossierText = {}, skills?: PromptSkills,
+): Prompt {
+  if (dossier) return arcanaPrompt(card, reading, dossier, kit, true, skills);
   const fallback: Dossier = {
     version: DOSSIER_VERSION, card: card.card.name, arcana: "Minor",
     sections: [{ rank: 1, title: "Meaning", source: "as given", lines: [text.traditional || card.card.generalMeaning || ""] }],
   };
-  const { user } = arcanaPrompt(card, reading, fallback, kit, false);
-  return { system: READER_SYSTEM, user };
+  const { user } = arcanaPrompt(card, reading, fallback, kit, false, skills);
+  return { system: buildSystem(READER_SYSTEM, skills), user };
 }
 
 /** Optional Mani cognitive-stack perspective, injected only when present. */
@@ -155,7 +187,7 @@ function spreadSection(spreadDetail: string): string {
 
 export function buildOraclePrompt(
   reading: any, astro: string, mani = "", spreadDetail = "",
-  cardMeanings: Record<string, string> = {},
+  cardMeanings: Record<string, string> = {}, skills?: PromptSkills,
 ): Prompt {
   const cardsList = reading.drawnCards
     .map((c: any) => {
@@ -186,7 +218,7 @@ ${reading.summary}
 
 ${astro ? `**Querent's Astrological Context:**\n${astro}\n` : ""}${maniSection(mani)}
 Provide a coherent narrative. 2-3 paragraphs.`;
-  return { system: astro ? ORACLE_SYSTEM : ORACLE_SYSTEM_NO_CHART, user };
+  return { system: buildSystem(astro ? ORACLE_SYSTEM : ORACLE_SYSTEM_NO_CHART, skills), user };
 }
 
 /** Prompt to summarize a single card's Deep interpretation independently — a
@@ -213,7 +245,8 @@ function trendReading(r: any, spreadNames: Record<string, string>): string {
 }
 
 export function buildTrendPrompt(
-  readings: any[], astro: string, mani = "", spreadDetails = "", spreadNames: Record<string, string> = {},
+  readings: any[], astro: string, mani = "", spreadDetails = "",
+  spreadNames: Record<string, string> = {}, skills?: PromptSkills,
 ): Prompt {
   const readingsText = readings.map((r: any) => trendReading(r, spreadNames)).join("\n");
   const user = `
@@ -226,5 +259,5 @@ ${spreadSection(spreadDetails)}
 **Querent's Astrological Context:**
 ${astro}
 ${maniSection(mani)}`;
-  return { system: ORACLE_SYSTEM, user };
+  return { system: buildSystem(ORACLE_SYSTEM, skills), user };
 }

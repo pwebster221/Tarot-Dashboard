@@ -1,0 +1,115 @@
+[
+  {
+    "id": "atomic-tarot-reading",
+    "kind": "spread",
+    "name": "Atomic Tarot Reading",
+    "description": "Seven-card spread seated in reversed Chaldean order (Moon→Saturn), read through four decanate registers (Traveler, Room, Realm external; Hall, Home internal keyed to rising decan).",
+    "file": "atomic-tarot-reading.md",
+    "spreadTypes": [
+      "seven_card_new_moon_planetary_spread",
+      "atomic",
+      "atomic_tarot",
+      "atomic_tarot_reading",
+      "atomic_reading"
+    ]
+  },
+  {
+    "id": "d1-decan-reading",
+    "kind": "spread",
+    "name": "D1 Decan Minors Reading (Triune Arcanum I.1)",
+    "description": "Triune Arcanum I.1 register reading — the 36 pips (Twos–Tens) read as first-person decan situations that write the querent letters, with Alder as performer and council synthesis voice.",
+    "file": "d1-decan-reading.md",
+    "spreadTypes": [
+      "d1",
+      "d1_decan",
+      "d1_decan_reading",
+      "decan_minors",
+      "i1_decan"
+    ]
+  },
+  {
+    "id": "d2-ace-reading",
+    "kind": "spread",
+    "name": "D2 Elemental Aces Reading (Triune Arcanum I.2)",
+    "description": "Triune Arcanum I.2 register reading — the four elemental Aces read as sovereign thrones, with Alder as performer and synthesis voice.",
+    "file": "d2-ace-reading.md",
+    "spreadTypes": [
+      "d2",
+      "d2_ace",
+      "d2_ace_reading",
+      "elemental_aces",
+      "i2_aces"
+    ]
+  },
+  {
+    "id": "d3-page-reading",
+    "kind": "spread",
+    "name": "D3 Throne Pages Reading (Triune Arcanum I.3)",
+    "description": "Triune Arcanum I.3 register reading — the four seasonal Throne Pages read as embodied voices, with Alder as performer and synthesis voice.",
+    "file": "d3-page-reading.md",
+    "spreadTypes": [
+      "d3",
+      "d3_page",
+      "d3_page_reading",
+      "throne_pages",
+      "i3_pages"
+    ]
+  },
+  {
+    "id": "d4-court-reading",
+    "kind": "spread",
+    "name": "D4 Senior Courts Reading (Triune Arcanum I.4)",
+    "description": "Triune Arcanum I.4 register reading — the twelve senior courts (Queens, Knights, Kings) guarding sign cusps and walking two countries and three moments, synthesized as the relay.",
+    "file": "d4-court-reading.md",
+    "spreadTypes": [
+      "d4",
+      "d4_court",
+      "d4_court_reading",
+      "senior_courts",
+      "court_of_change",
+      "i4_courts"
+    ]
+  },
+  {
+    "id": "esoteric-synthesis",
+    "kind": "framework",
+    "name": "Esoteric Synthesis",
+    "description": "Source-verified symbolic synthesis across repository, reporeason, kairos, scoring-engine, and solar. Routes every factual claim to its owning source and verifies before asserting.",
+    "file": "esoteric-synthesis.md"
+  },
+  {
+    "id": "tarot-interpretation",
+    "kind": "framework",
+    "name": "Tarot Interpretation (The 78)",
+    "description": "Interpret tarot cards through the correspondence stack for The 78: Majors by Generative Principle + Kabbalah, Majestic by MBTI generator, Minors by triplicity-ascent decan ruler + sign + Enneagram.",
+    "file": "tarot-interpretation.md"
+  },
+  {
+    "id": "mythic-chart-reading",
+    "kind": "framework",
+    "name": "Mythic Chart Reading",
+    "description": "Compose a mythic narrative reading weaving verified astrological data through Campbell's Hero's Journey, mythology, Kabbalistic Sephiroth, and the 7x11/11x7 tarot operator grid.",
+    "file": "mythic-chart-reading.md"
+  },
+  {
+    "id": "horary-consultation",
+    "kind": "framework",
+    "name": "Horary Consultation",
+    "description": "Horary consultation framework: cast for the question moment, seat the querent (including relay rule), assign significators with turned houses, judge by dignity, reception, and perfection.",
+    "file": "horary-consultation.md"
+  },
+  {
+    "id": "metaphysical-conversation",
+    "kind": "framework",
+    "name": "Metaphysical Conversation",
+    "description": "Contemplative dialogue register for spiritual questioning, meaning-making, and reflective practice guidance.",
+    "file": "metaphysical-conversation.md"
+  },
+  {
+    "id": "generative-principle",
+    "kind": "framework",
+    "name": "Generative Principle",
+    "description": "Symbolic exploration framework for the Generative Principle (numbers 1–21) across the Major Arcana and esoteric structure.",
+    "file": "generative-principle.md"
+  }
+]

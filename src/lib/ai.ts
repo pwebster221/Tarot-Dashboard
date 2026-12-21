@@ -39,33 +39,91 @@ export async function fetchCardMeaning(cardName: string): Promise<string | null>
   }
 }
 
-export interface DeepInterpretationResult { result: string; summary: string; }
+export interface SkillSummary {
+  id: string;
+  kind: "spread" | "framework";
+  name: string;
+  description: string;
+  spreadTypes?: string[];
+}
 
-export async function generateDeepInterpretation(card: DrawnCard, reading: Reading, extraReasoning: boolean = false): Promise<DeepInterpretationResult> {
+export interface InterpretationMeta {
+  spreadType?: string | null;
+  spreadTypes?: string[];
+  spreadDetailApplied?: boolean;
+  spreadSkill?: string | null;
+  frameworksApplied?: string[];
+  unknownFrameworks?: string[];
+  maniProfile?: string | null;
+  personaApplied?: boolean;
+  reasoned?: boolean;
+  model?: string;
+  fallbackUsed?: boolean;
+  cacheHit?: boolean;
+}
+
+export async function fetchSkills(kind?: "spread" | "framework"): Promise<SkillSummary[]> {
+  try {
+    const qs = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+    const res = await fetch(`/api/skills${qs}`, { credentials: "include" });
+    if (!res.ok) return [];
+    const data = await res.json() as { skills?: SkillSummary[] };
+    return data.skills || [];
+  } catch (err) {
+    console.error("Failed to fetch skills", err);
+    return [];
+  }
+}
+
+export interface DeepInterpretationResult { result: string; summary: string; meta?: InterpretationMeta; }
+export interface OracleInsightResult { result: string; meta?: InterpretationMeta; }
+
+export async function generateDeepInterpretation(
+  card: DrawnCard, reading: Reading, extraReasoning: boolean = false,
+  opts?: { frameworks?: string[]; spreadSkill?: string },
+): Promise<DeepInterpretationResult> {
   try {
     const graphContext = await fetchGraphContext(card.card.name);
 
-    const data = await runAiJob("/api/ai/deep-interpretation", { card, reading, graphContext, extraReasoning }, "Failed to generate interpretation");
-    return { result: data.result || "Insight could not be generated.", summary: data.summary || "" };
+    const data = await runAiJob("/api/ai/deep-interpretation", {
+      card, reading, graphContext, extraReasoning,
+      ...(opts?.frameworks?.length ? { frameworks: opts.frameworks } : {}),
+      ...(opts?.spreadSkill ? { spreadSkill: opts.spreadSkill } : {}),
+    }, "Failed to generate interpretation");
+    return { result: data.result || "Insight could not be generated.", summary: data.summary || "", meta: data.meta };
   } catch (error) {
     console.error("AI Generation Error", error);
     throw new Error(error instanceof Error ? error.message : "Failed to generate interpretation.");
   }
 }
 
-export async function generateOracleInsight(reading: Reading, extraReasoning: boolean = false): Promise<string> {
+export async function generateOracleInsight(
+  reading: Reading, extraReasoning: boolean = false,
+  opts?: { frameworks?: string[]; spreadSkill?: string },
+): Promise<OracleInsightResult> {
   try {
-    const data = await runAiJob("/api/ai/oracle-insight", { reading, extraReasoning }, "Failed to generate insight");
-    return data.result || "Insight could not be generated.";
+    const data = await runAiJob("/api/ai/oracle-insight", {
+      reading, extraReasoning,
+      ...(opts?.frameworks?.length ? { frameworks: opts.frameworks } : {}),
+      ...(opts?.spreadSkill ? { spreadSkill: opts.spreadSkill } : {}),
+    }, "Failed to generate insight");
+    return { result: data.result || "Insight could not be generated.", meta: data.meta };
   } catch (error) {
     console.error("AI Generation Error", error);
     throw new Error(error instanceof Error ? error.message : "Failed to generate insight.");
   }
 }
 
-export async function generateTrendInsight(readings: Reading[], extraReasoning: boolean = false): Promise<string> {
+export async function generateTrendInsight(
+  readings: Reading[], extraReasoning: boolean = false,
+  opts?: { frameworks?: string[]; spreadSkill?: string },
+): Promise<string> {
   try {
-    const data = await runAiJob("/api/ai/trend-insight", { readings, extraReasoning }, "Failed to generate trend insight");
+    const data = await runAiJob("/api/ai/trend-insight", {
+      readings, extraReasoning,
+      ...(opts?.frameworks?.length ? { frameworks: opts.frameworks } : {}),
+      ...(opts?.spreadSkill ? { spreadSkill: opts.spreadSkill } : {}),
+    }, "Failed to generate trend insight");
     return data.result || "Insight could not be generated.";
   } catch (error) {
     console.error("AI Generation Error", error);

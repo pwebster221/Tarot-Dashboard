@@ -89,38 +89,47 @@ test("no Minor carries a cognitive function or MBTI type", () => {
 test("worked Majestic: Queen of Chalices", () => {
   const d = buildDossier("Queen of Chalices")!;
   assert.deepEqual(titles(d), ["Wheel role", "Cognition", "Decans", "Relations"]);
-  assert.match(section(d, "Wheel role"), /Opens summer at Midsummer/);
-  assert.match(section(d, "Wheel role"), /Part 5, Cancer: forgives the King of Swords with the Ace of Chalices\. The Grail/);
-  assert.match(section(d, "Wheel role"), /Voice \(Queen of Chalices: the solstice\)/);
+  assert.match(section(d, "Wheel role"), /90° Cardinal rise of Chalices \(water\): brings Chalices forth from the underworld at Midsummer/);
+  assert.match(section(d, "Wheel role"), /Births the Page of Chalices/);
+  assert.match(section(d, "Wheel role"), /no cross-suit crowning, kinship, or Ace exchange/);
   assert.match(section(d, "Cognition"), /ISFP: Fi Se Ni Te/);
   assert.match(section(d, "Decans"), /Operator: Gemini III \(Ten of Swords\)[\s\S]*Substance: Cancer I \(Two of Chalices\)[\s\S]*Result: Cancer II \(Three of Chalices\)/);
 });
 
-test("wheel law: Knights, Kings and Pages read as ESO-369 tabulates them", () => {
-  assert.match(section(buildDossier("Knight of Pentacles")!, "Wheel role"), /Kinged at Beltane into the King of Swords/);
-  assert.match(section(buildDossier("Knight of Wands")!, "Wheel role"), /Kinged at the Lion's Gate into the King of Pentacles/);
-  assert.match(section(buildDossier("Knight of Chalices")!, "Wheel role"), /Kinged at Samhain into the King of Wands/);
-  assert.match(section(buildDossier("Knight of Swords")!, "Wheel role"), /Kinged at Candlemas into the King of Chalices/);
+test("wheel law: Four Stories — each suit keeps strictly to its own members", () => {
+  assert.match(section(buildDossier("Knight of Pentacles")!, "Wheel role"), /Fixed center of Pentacles.*Beltane \(Taurus\)/);
+  assert.match(section(buildDossier("Knight of Wands")!, "Wheel role"), /Fixed center of Wands.*the Lion's Gate \(15° Leo\)/);
+  assert.match(section(buildDossier("Knight of Chalices")!, "Wheel role"), /Fixed center of Chalices.*Samhain \(Scorpio\)/);
+  assert.match(section(buildDossier("Knight of Swords")!, "Wheel role"), /Fixed center of Swords.*Candlemas \(Aquarius\)/);
   const swords = section(buildDossier("King of Swords")!, "Wheel role");
-  assert.match(swords, /Kinged at Beltane from the Knight of Pentacles/);
-  assert.match(swords, /Fathers at Midsummer and dies at the Lion's Gate/);
+  assert.match(swords, /Mutable close of Swords.*Midsummer/);
+  assert.match(swords, /Cancer to Virgo/);
   const pents = section(buildDossier("King of Pentacles")!, "Wheel role");
-  assert.match(pents, /Kinged at the Lion's Gate from the Knight of Wands/);
-  assert.match(pents, /Takes up the Ace of Wands as Reaper/);
-  assert.match(pents, /Fathers at Mabon and dies at Samhain/);
+  assert.match(pents, /Mutable close of Pentacles.*Mabon/);
+  assert.match(pents, /Libra to Sagittarius/);
   const page = section(buildDossier("Page of Wands")!, "Wheel role");
-  assert.match(page, /sacrificed at the Lion's Gate into the Ace of Wands/);
-  assert.match(page, /the Ace of Swords as Birther; reborn as the Page of Chalices/);
+  assert.match(page, /Seasonal Throne of Wands.*the Lion's Gate \(15° Leo\)/);
+  assert.match(page, /Queen of Wands at Ostara.*King of Wands/);
 });
 
-test("Aces carry both forms and nine decans over cardinal, fixed, mutable", () => {
+test("Aces carry the three phases of their own suit and nine decans over cardinal, fixed, mutable", () => {
   const d = buildDossier("Ace of Chalices")!;
   assert.deepEqual(titles(d), ["Wheel role", "Cognition", "Decans"]);
-  assert.match(section(d, "Wheel role"), /whole as an object in the Minor/);
-  assert.match(section(d, "Wheel role"), /as Reaper/);
-  assert.match(section(d, "Wheel role"), /as Birther/);
-  assert.match(section(d, "Wheel role"), /taken up at Samhain by the King of Wands/);
+  assert.match(section(d, "Wheel role"), /three phases of Chalices \(water\)/);
+  assert.match(section(d, "Wheel role"), /Queen at Midsummer/);
+  assert.match(section(d, "Wheel role"), /Page and Knight at Samhain/);
+  assert.match(section(d, "Wheel role"), /King at Ostara/);
+  assert.match(section(d, "Wheel role"), /Aries to Gemini/);
   assert.match(section(d, "Decans"), /Operator: Cancer[\s\S]*Substance: Scorpio[\s\S]*Result: Pisces/);
+});
+
+test("no dossier contains retired ESO-369 Court Walk terms or superseded mythic names", () => {
+  const retired = JSON.parse(fs.readFileSync(new URL("./retired-terms.json", import.meta.url), "utf8")) as { terms: string[] };
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const RETIRED = new RegExp(`\\b(${retired.terms.map(esc).join("|")})\\b`, "i");
+  for (const name of deck) {
+    assert.doesNotMatch(renderDossier(buildDossier(name)!), RETIRED, `retired term leaked in ${name}`);
+  }
 });
 
 test("Pages read their season's signs in order", () => {
