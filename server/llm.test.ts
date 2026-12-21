@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { callFable, client, viaLiteLLM, _setClient, textOf, refusalReason, FABLE_MODEL, FALLBACK_MODEL } from "./llm.ts";
+import {
+  callFable, callFableWithMeta, client, viaLiteLLM, _setClient, _setFetch, textOf, refusalReason,
+  FABLE_MODEL, FALLBACK_MODEL, isCreditExhaustionError, QWEN_FALLBACK_MODEL_DEFAULT,
+} from "./llm.ts";
 
-afterEach(() => { _setClient(null); });
+afterEach(() => { _setClient(null); _setFetch(fetch); });
 
 test("textOf joins only text blocks and trims", () => {
   const out = textOf([
@@ -120,14 +123,70 @@ test("refusalReason reads the explanation, then the category, then nothing", () 
   assert.equal(refusalReason(null), "");
 });
 
-test("callFable throws when ANTHROPIC_API_KEY is unset", async () => {
+test("callFable throws when ANTHROPIC_API_KEY is unset and Qwen fallback is disabled", async () => {
   _setClient(null);
   const saved = process.env.ANTHROPIC_API_KEY;
+  const savedEnable = process.env.ENABLE_QWEN_FALLBACK;
   delete process.env.ANTHROPIC_API_KEY;
+  process.env.ENABLE_QWEN_FALLBACK = "false";
   try {
     await assert.rejects(() => callFable("s", "u"), /ANTHROPIC_API_KEY must be set/);
   } finally {
     if (saved !== undefined) process.env.ANTHROPIC_API_KEY = saved;
+    if (savedEnable !== undefined) process.env.ENABLE_QWEN_FALLBACK = savedEnable;
+    else delete process.env.ENABLE_QWEN_FALLBACK;
+  }
+});
+
+test("isCreditExhaustionError matches HTTP 402 and credit/quota messages", () => {
+  assert.equal(isCreditExhaustionError({ status: 402, message: "Payment Required" }), true);
+  assert.equal(isCreditExhaustionError(new Error("Your credit balance is too low to access the Anthropic API.")), true);
+  assert.equal(isCreditExhaustionError(new Error("insufficient_credits")), true);
+  assert.equal(isCreditExhaustionError(new Error("syntax error")), false);
+});
+
+test("callFableWithMeta falls back to Qwen MoE on credit exhaustion", async () => {
+  const savedBase = process.env.LITELLM_BASE;
+  const savedKey = process.env.LITELLM_API_KEY;
+  const savedEnable = process.env.ENABLE_QWEN_FALLBACK;
+  process.env.LITELLM_BASE = "http://litellm.test:4000/v1";
+  process.env.LITELLM_API_KEY = "test-litellm-key";
+  delete process.env.ENABLE_QWEN_FALLBACK;
+
+  _setClient({
+    beta: { messages: { create: async () => {
+      const err: any = new Error("Your credit balance is too low");
+      err.status = 402;
+      throw err;
+    } } },
+  });
+
+  let capturedUrl = "";
+  let capturedAuth = "";
+  let capturedBody: any = null;
+  _setFetch((async (url: any, init: any) => {
+    capturedUrl = String(url);
+    capturedAuth = init?.headers?.Authorization || "";
+    capturedBody = JSON.parse(init?.body || "{}");
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: "QWEN ORACLE REPLY" } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch);
+
+  try {
+    const out = await callFableWithMeta("sys prompt", "usr prompt");
+    assert.equal(out.text, "QWEN ORACLE REPLY");
+    assert.equal(out.model, QWEN_FALLBACK_MODEL_DEFAULT);
+    assert.equal(out.fallbackUsed, true);
+    assert.equal(capturedUrl, "http://litellm.test:4000/v1/chat/completions");
+    assert.equal(capturedAuth, "Bearer test-litellm-key");
+    assert.equal(capturedBody.model, QWEN_FALLBACK_MODEL_DEFAULT);
+    assert.equal(capturedBody.messages[0].role, "system");
+    assert.equal(capturedBody.messages[1].content, "usr prompt");
+  } finally {
+    if (savedBase !== undefined) process.env.LITELLM_BASE = savedBase; else delete process.env.LITELLM_BASE;
+    if (savedKey !== undefined) process.env.LITELLM_API_KEY = savedKey; else delete process.env.LITELLM_API_KEY;
+    if (savedEnable !== undefined) process.env.ENABLE_QWEN_FALLBACK = savedEnable; else delete process.env.ENABLE_QWEN_FALLBACK;
   }
 });
 
