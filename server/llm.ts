@@ -79,6 +79,23 @@ function qwenEndpoint(): { url: string; model: string; apiKey: string } {
 }
 
 /**
+ * Strip Qwen3 `<think>...</think>` reasoning blocks (including an unmatched
+ * leading `...</think>` or truncated trailing `<think>...`) so internal
+ * reasoning never leaks into a reading.
+ */
+export function stripThinking(raw: string): string {
+  if (!raw) return "";
+  let s = raw.replace(/<think>[\s\S]*?<\/think>/gi, "");
+  // If a response started inside thinking without an opening tag, drop everything up to </think>.
+  const closeIdx = s.toLowerCase().lastIndexOf("</think>");
+  if (closeIdx !== -1) s = s.slice(closeIdx + "</think>".length);
+  // If a response was truncated inside an unclosed <think>, drop from <think> onward.
+  const openIdx = s.toLowerCase().indexOf("<think>");
+  if (openIdx !== -1) s = s.slice(0, openIdx);
+  return s.trim();
+}
+
+/**
  * Fallback single-shot completion against the local Qwen MoE model
  * (`qwen3-30b-a3b` via LiteLLM OpenAI-compatible gateway).
  */
@@ -103,7 +120,8 @@ export async function callQwenFallback(system: string, user: string): Promise<Co
     throw new Error(`Qwen fallback failed (${resp.status}): ${body.slice(0, 300)}`);
   }
   const data: any = await resp.json();
-  const text = String(data?.choices?.[0]?.message?.content ?? "").trim();
+  const rawContent = String(data?.choices?.[0]?.message?.content ?? "");
+  const text = stripThinking(rawContent);
   if (!text) {
     throw new Error(`${model} returned no text (Qwen fallback)`);
   }

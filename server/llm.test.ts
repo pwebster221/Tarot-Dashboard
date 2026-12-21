@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   callFable, callFableWithMeta, client, viaLiteLLM, _setClient, _setFetch, textOf, refusalReason,
-  FABLE_MODEL, FALLBACK_MODEL, isCreditExhaustionError, QWEN_FALLBACK_MODEL_DEFAULT,
+  FABLE_MODEL, FALLBACK_MODEL, isCreditExhaustionError, QWEN_FALLBACK_MODEL_DEFAULT, stripThinking,
 } from "./llm.ts";
 
 afterEach(() => { _setClient(null); _setFetch(fetch); });
@@ -143,6 +143,13 @@ test("isCreditExhaustionError matches HTTP 402 and credit/quota messages", () =>
   assert.equal(isCreditExhaustionError(new Error("Your credit balance is too low to access the Anthropic API.")), true);
   assert.equal(isCreditExhaustionError(new Error("insufficient_credits")), true);
   assert.equal(isCreditExhaustionError(new Error("syntax error")), false);
+});
+
+test("stripThinking removes closed, leading-close, and unclosed think blocks", () => {
+  assert.equal(stripThinking("<think>hmm</think>\n\nFINAL READING"), "FINAL READING");
+  assert.equal(stripThinking("hidden reasoning</think>\nANSWER"), "ANSWER");
+  assert.equal(stripThinking("ANSWER<think>truncated..."), "ANSWER");
+  assert.equal(stripThinking("PLAIN TEXT"), "PLAIN TEXT");
 });
 
 test("callFableWithMeta falls back to Qwen MoE on credit exhaustion", async () => {
