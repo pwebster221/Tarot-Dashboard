@@ -12,6 +12,7 @@ import { enforceChartGate, flagChartBodies, occupantsOf, renderCompany, rewriteR
 import { buildDeepPrompt, buildOraclePrompt, buildTrendPrompt, buildSummaryPrompt, oracleSky } from "./server/prompts.ts";
 import { buildDossier, DOSSIER_VERSION } from "./server/dossier.ts";
 import { getPersonaForCard } from "./server/persona.ts";
+import { buildOpenApiSpec, renderSwaggerDocsHtml } from "./server/openapi.ts";
 import { listSkills, resolveSkills, getSkillById, type SkillKind } from "./server/skills.ts";
 import { runGroundedAgent, type ReadGate } from "./server/agent.ts";
 import {
@@ -149,9 +150,11 @@ async function startServer() {
   app.use(cookieParser());
   app.use(express.json());
 
-  // Public auth routes + health (registered BEFORE the /api guard so they bypass it).
+  // Public auth routes, health, and OpenAPI docs (registered BEFORE the /api guard so they bypass it).
   registerAuthRoutes(app);
   app.get("/api/health", (req, res) => res.json({ status: "ok", canonVersion: DOSSIER_VERSION }));
+  app.get("/openapi.json", (_req, res) => res.json(buildOpenApiSpec(DOSSIER_VERSION)));
+  app.get("/docs", (_req, res) => res.type("html").send(renderSwaggerDocsHtml()));
 
   // Everything else under /api requires a valid Authentik session.
   app.use("/api", requireAuth);
